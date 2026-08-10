@@ -1,0 +1,44 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { queryClient } from '@/lib/queryClient';
+
+export interface User {
+  id: string;
+  email: string;
+  role: 'student' | 'instructor' | 'admin' | 'super_admin';
+  instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  name: string;
+  avatarUrl?: string;
+}
+
+interface AuthState {
+  user: User | null;
+  accessToken: string | null;
+  isAuthenticated: boolean;
+  setAuth: (user: User, accessToken: string) => void;
+  setUser: (user: User) => void;
+  logout: () => void;
+}
+
+export const useAuthStore = create<AuthState>()(
+  persist(
+    (set) => ({
+      user: null,
+      accessToken: null,
+      isAuthenticated: false,
+      setAuth: (user, accessToken) => {
+        set({ user, accessToken, isAuthenticated: true });
+      },
+      setUser: (user) => {
+        set({ user });
+      },
+      logout: () => {
+        queryClient.clear(); // Xóa sạch dữ liệu bài học/tiến độ khi đăng xuất
+        set({ user: null, accessToken: null, isAuthenticated: false });
+      },
+    }),
+    {
+      name: 'lms-auth',
+    }
+  )
+);

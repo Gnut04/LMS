@@ -1,0 +1,62 @@
+import { Request, Response, NextFunction } from 'express';
+import { LessonService } from './lesson.service';
+import { Section } from '../sections/section.model';
+
+export class LessonController {
+  static async getBySection(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const publicOnly = req.user?.role !== 'instructor' && req.user?.role !== 'admin' && req.user?.role !== 'super_admin';
+      const lessons = await LessonService.getLessonsBySectionId(req.params.sectionId as string, publicOnly);
+      res.status(200).json({ success: true, data: lessons });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getById(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      // isEnrolled middleware ensures user has access
+      const lesson = await LessonService.getLessonById(req.params.id as string);
+      res.status(200).json({ success: true, data: lesson });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async create(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const lesson = await LessonService.createLesson(req.params.sectionId as string, req.body);
+      res.status(201).json({ success: true, data: lesson });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async update(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const lesson = await LessonService.updateLesson(req.params.id as string, req.body);
+      res.status(200).json({ success: true, data: lesson });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async updateMedia(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { fileKey } = req.body;
+      const lesson = await LessonService.updateLessonMedia(req.params.id as string, fileKey);
+      res.status(200).json({ success: true, data: lesson });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      await LessonService.deleteLesson(req.params.id as string);
+      res.status(200).json({ success: true, message: 'Lesson deleted successfully' });
+    } catch (error) {
+      next(error);
+    }
+  }
+}

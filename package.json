@@ -1,0 +1,17 @@
+{
+  "name": "lms",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Learning Management System — Root workspace",
+  "scripts": {
+    "prepare": "husky",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm run dev"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^19.3.0",
+    "@commitlint/config-conventional": "^19.2.2",
+    "husky": "^9.1.4",
+    "lint-staged": "^15.2.7"
+  }
+}

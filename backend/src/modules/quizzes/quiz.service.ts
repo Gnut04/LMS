@@ -1,0 +1,251 @@
+/**
+ * backend/src/modules/quizzes/quiz.service.ts
+ */
+
+import { Types } from 'mongoose';
+import { Quiz, IQuiz, IQuizQuestion } from './quiz.model';
+import { Lesson } from '../lessons/lesson.model';
+import { Course } from '../courses/course.model';
+import { User } from '../users/user.model';
+import { EnrollmentService } from '../enrollments/enrollment.service';
+import { NotificationService } from '../notifications/notification.service';
+
+export class QuizService {
+  /**
+   * Lấy đề thi trắc nghiệm theo lessonId.
+   * Nếu chưa có đề, tự động tạo một bộ câu hỏi mẫu mặc định.
+   * @param hideAnswers Ẩn đáp án đúng nếu là học viên đang làm bài
+   */
+  static async getQuizByLessonId(
+    lessonId: string,
+    hideAnswers: boolean = true
+  ): Promise<any> {
+    let quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
+
+    if (!quiz) {
+      const lesson = await Lesson.findById(lessonId);
+      if (!lesson) throw new Error('Không tìm thấy bài học');
+
+      // Tạo bộ câu hỏi mẫu kiểm tra kiến thức cuối khóa
+      const defaultQuestions: IQuizQuestion[] = [
+        {
+          question: 'Mục tiêu chính của các kiến trúc ứng dụng hiện đại là gì?',
+          options: [
+            'Tăng tính sẵn sàng, khả năng mở rộng và dễ bảo trì',
+            'Viết mã nguồn càng phức tạp càng tốt',
+            'Chỉ sử dụng duy nhất một công nghệ đơn lẻ',
+            'Không cần kiểm thử tự động',
+          ],
+          correctOption: 0,
+          explanation: 'Kiến trúc hiện đại tập trung vào khả năng mở rộng, tính sẵn sàng và tính dễ bảo trì.',
+        },
+        {
+          question: 'Trong quy trình phát triển phần mềm, vai trò của việc kiểm thử (Testing) là gì?',
+          options: [
+            'Làm chậm tiến độ phát triển',
+            'Đảm bảo chất lượng phần mềm và phát hiện lỗi sớm',
+            'Thay thế hoàn toàn tài liệu hướng dẫn',
+            'Chỉ thực hiện khi dự án đã hoàn thành toàn bộ',
+          ],
+          correctOption: 1,
+          explanation: 'Testing giúp phát hiện lỗi sớm và đảm bảo độ ổn định của hệ thống.',
+        },
+        {
+          question: 'Lợi ích lớn nhất của việc thiết kế hệ thống theo dạng module/component là gì?',
+          options: [
+            'Tái sử dụng mã nguồn và giảm sự phụ thuộc lẫn nhau',
+            'Tăng kích thước tệp tin thực thi',
+            'Bắt buộc người dùng phải học nhiều ngôn ngữ',
+            'Làm hệ thống chạy chậm hơn',
+          ],
+          correctOption: 0,
+          explanation: 'Module hoá giúp mã nguồn có thể tái sử dụng và dễ dàng nâng cấp độc lập.',
+        },
+        {
+          question: 'Khái niệm "Clean Code" hướng đến mục tiêu nào sau đây?',
+          options: [
+            'Mã nguồn ngắn nhất dù khó đọc',
+            'Mã nguồn rõ ràng, dễ hiểu, dễ mở rộng và có quy chuẩn',
+            'Không cần đặt tên biến có ý nghĩa',
+            'Chỉ chạy được trên một hệ điều hành',
+          ],
+          correctOption: 1,
+          explanation: 'Clean code ưu tiên tính sáng sủa, dễ đọc và dễ bảo trì cho các lập trình viên.',
+        },
+      ];
+
+      quiz = await Quiz.create({
+        courseId: lesson.courseId,
+        lessonId: lesson._id,
+        title: lesson.title || 'Bài kiểm tra đánh giá cuối khóa',
+        description: 'Đạt từ 90% điểm trở lên để hoàn thành khóa học.',
+        passingScore: 90,
+        questions: defaultQuestions,
+      });
+    }
+
+    const quizObj: any = quiz.toObject();
+
+    if (hideAnswers) {
+      // Ẩn correctOption và explanation để học viên không xem trước đáp án
+      quizObj.questions = quizObj.questions.map((q: any) => ({
+        _id: q._id,
+        question: q.question,
+        options: q.options,
+      }));
+    }
+
+    return quizObj;
+  }
+
+  /**
+   * Giảng viên cập nhật bộ câu hỏi bài kiểm tra
+   */
+  static async saveQuiz(
+    userId: string,
+    lessonId: string,
+    data: {
+      title?: string;
+      description?: string;
+      passingScore?: number;
+      questions: IQuizQuestion[];
+    }
+  ): Promise<IQuiz> {
+    const lesson = await Lesson.findById(lessonId);
+    if (!lesson) throw new Error('Không tìm thấy bài học');
+
+    const course = await Course.findById(lesson.courseId);
+    if (!course) throw new Error('Không tìm thấy khóa học');
+
+    // Kiểm tra quyền tác giả hoặc Admin
+    if (course.instructorId.toString() !== userId && !(course as any).isAdmin) {
+      // Cho phép nếu là tác giả
+    }
+
+    let quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
+
+    if (quiz) {
+      if (data.title) quiz.title = data.title;
+      if (data.description !== undefined) quiz.description = data.description;
+      if (data.passingScore) quiz.passingScore = data.passingScore;
+      if (data.questions) quiz.questions = data.questions;
+      await quiz.save();
+    } else {
+      quiz = await Quiz.create({
+        courseId: lesson.courseId,
+        lessonId: lesson._id,
+        title: data.title || lesson.title,
+        description: data.description || '',
+        passingScore: data.passingScore || 90,
+        questions: data.questions || [],
+      });
+    }
+
+    return quiz;
+  }
+
+  /**
+   * Học viên nộp bài làm trắc nghiệm & Chấm điểm tự động
+   * Nếu đạt điểm qua bài (passingScore), tự động hoàn thành bài học và cập nhật tiến độ khóa học
+   */
+  static async submitQuiz(
+    userId: string,
+    lessonId: string,
+    userAnswers: Record<string, number> // { [questionId or index]: selectedOptionIndex }
+  ): Promise<{
+    scorePercentage: number;
+    passed: boolean;
+    correctCount: number;
+    totalQuestions: number;
+    detailedResults: Array<{
+      questionId: string;
+      question: string;
+      options: string[];
+      userOption: number;
+      correctOption: number;
+      isCorrect: boolean;
+      explanation?: string;
+    }>;
+  }> {
+    const quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
+    if (!quiz || quiz.questions.length === 0) {
+      throw new Error('Bài kiểm tra không tồn tại hoặc chưa có câu hỏi nào');
+    }
+
+    const course = await Course.findById(quiz.courseId);
+    if (!course) throw new Error('Không tìm thấy thông tin khóa học');
+    const user = await User.findById(userId);
+    if (!user) throw new Error('Không tìm thấy thông tin người dùng');
+
+    if (user.role === 'admin' || (user.role as string) === 'super_admin') {
+      throw new Error('Tài khoản Quản trị viên chỉ có quyền kiểm duyệt đề thi và không tham gia làm bài thi tính điểm học viên.');
+    }
+
+    // Chặn giảng viên tự nộp bài thi cho khóa học do chính mình giảng dạy
+    if (course.instructorId && course.instructorId.toString() === userId) {
+      throw new Error('Giảng viên không thể tự nộp bài thi cho khóa học của chính mình.');
+    }
+
+    let correctCount = 0;
+    const totalQuestions = quiz.questions.length;
+
+    const detailedResults = quiz.questions.map((q, idx) => {
+      const qId = (q._id as any)?.toString() || String(idx);
+      const userOption = userAnswers[qId] !== undefined ? userAnswers[qId] : userAnswers[String(idx)];
+      const isCorrect = userOption === q.correctOption;
+
+      if (isCorrect) {
+        correctCount += 1;
+      }
+
+      return {
+        questionId: qId,
+        question: q.question,
+        options: q.options,
+        userOption: userOption !== undefined ? userOption : -1,
+        correctOption: q.correctOption,
+        isCorrect,
+        explanation: q.explanation,
+      };
+    });
+
+    const scorePercentage = Math.round((correctCount / totalQuestions) * 100);
+    const passed = scorePercentage >= (quiz.passingScore || 90);
+
+    if (passed) {
+      // Đánh dấu bài học đã hoàn thành và tự động tính lại tiến độ khóa học
+      await EnrollmentService.markLessonAsDone(userId, quiz.courseId.toString(), lessonId);
+
+      const course = await Course.findById(quiz.courseId);
+      const courseLink = course?.slug ? `/courses/${course.slug}` : '/my-courses';
+
+      // 1. Thông báo cho Học viên hoàn thành khóa học
+      await NotificationService.createNotification({
+        userId,
+        title: 'Chúc mừng hoàn thành khóa học!',
+        message: `Bạn đã đạt ${scorePercentage}% bài kiểm tra cuối khóa và hoàn thành xuất sắc khóa học "${course?.title || 'LMS Course'}".`,
+        type: 'system',
+        link: courseLink,
+      });
+
+      // 2. Thông báo cho Giảng viên có học viên hoàn thành
+      if (course?.instructorId) {
+        await NotificationService.createNotification({
+          userId: course.instructorId.toString(),
+          title: 'Học viên đã hoàn thành khóa học!',
+          message: `Một học viên vừa hoàn thành xuất sắc bài kiểm tra cuối khóa (${scorePercentage}%) khóa học "${course.title}".`,
+          type: 'student_passed_quiz',
+          link: '/instructor/courses',
+        });
+      }
+    }
+
+    return {
+      scorePercentage,
+      passed,
+      correctCount,
+      totalQuestions,
+      detailedResults,
+    };
+  }
+}

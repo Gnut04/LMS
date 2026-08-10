@@ -1,0 +1,72 @@
+/**
+ * backend/src/modules/payouts/payout.controller.ts
+ */
+
+import { Request, Response, NextFunction } from 'express';
+import { PayoutService } from './payout.service';
+
+export class PayoutController {
+  /**
+   * Giảng viên: Xem báo cáo doanh thu & số dư
+   */
+  static async getInstructorAnalytics(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const data = await PayoutService.getInstructorRevenueAnalytics(instructorId);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Giảng viên: Tạo yêu cầu rút tiền
+   */
+  static async requestPayout(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const payout = await PayoutService.requestPayout(instructorId, req.body);
+      res.status(201).json({
+        success: true,
+        message: 'Tạo yêu cầu rút tiền thành công. Ban Quản trị sẽ xử lý trong vòng 24-48 giờ.',
+        data: payout,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Admin: Xem tất cả yêu cầu rút tiền
+   */
+  static async adminGetPayouts(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { status } = req.query;
+      const payouts = await PayoutService.adminGetAllPayouts(status as string);
+      res.status(200).json({ success: true, data: payouts });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Admin: Xử lý duyệt / từ chối rút tiền
+   */
+  static async adminProcessPayout(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const adminId = req.user!.userId;
+      const { id } = req.params;
+      const payout = await PayoutService.adminProcessPayout(id as string, adminId, req.body);
+      res.status(200).json({
+        success: true,
+        message:
+          req.body.status === 'completed'
+            ? 'Đã xác nhận thanh toán thành công cho Giảng viên.'
+            : 'Đã từ chối yêu cầu rút tiền.',
+        data: payout,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+}

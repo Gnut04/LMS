@@ -1,0 +1,59 @@
+import apiClient from './api';
+
+export interface CourseProgressResponse {
+  courseId: string;
+  completedLessonIds: string[];
+  totalLessons: number;
+  completedCount: number;
+  percentage: number;
+  lastAccessedAt?: string;
+}
+
+export interface MyCourseItem {
+  _id: string;
+  userId: string;
+  courseId: {
+    _id: string;
+    title: string;
+    slug: string;
+    thumbnail?: string;
+    shortDescription?: string;
+    totalLessons: number;
+    level?: string;
+    instructorId?: {
+      _id: string;
+      profile: {
+        firstName: string;
+        lastName: string;
+        avatar?: string;
+      };
+    };
+  };
+  status: 'active' | 'completed' | 'cancelled' | 'expired';
+  enrolledAt: string;
+  lastAccessedAt?: string;
+  progress: {
+    completedCount: number;
+    totalLessons: number;
+    percentage: number;
+    isCompleted: boolean;
+  };
+}
+
+export const enrollmentService = {
+  getMyCourses: async () => {
+    return apiClient.get<any, { success: boolean; data: MyCourseItem[] }>('/enrollments/my-courses');
+  },
+
+  checkEnrollment: async (courseId: string) => {
+    return apiClient.get<any, { success: boolean; data: { isEnrolled: boolean } }>(`/enrollments/check/${courseId}`);
+  },
+
+  getCourseProgress: async (courseId: string) => {
+    return apiClient.get<any, { success: boolean; data: CourseProgressResponse }>(`/enrollments/progress/${courseId}`);
+  },
+
+  markLessonAsDone: async (courseId: string, lessonId: string) => {
+    return apiClient.patch<any, { success: boolean; data: any }>('/enrollments/progress', { courseId, lessonId });
+  }
+};

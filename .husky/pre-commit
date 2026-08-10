@@ -1,0 +1,24 @@
+
+
+# pre-commit hook
+# Runs before every `git commit`
+# If this script exits with non-zero → commit is REJECTED
+
+echo "🔍 Running pre-commit checks..."
+
+# Check for accidentally staged secrets
+# Prevent committing .env files
+if git diff --cached --name-only | grep -qE "^\.env$|^backend/\.env$|^frontend/\.env$"; then
+  echo "❌ ERROR: Attempting to commit .env file!"
+  echo "   Remove it with: git restore --staged .env"
+  exit 1
+fi
+
+# Check for common secrets patterns in staged files
+if git diff --cached | grep -qiE "(password|secret|api_key|private_key)\s*=\s*['\"][^'\"]{8,}"; then
+  echo "⚠️  WARNING: Possible secret detected in staged changes."
+  echo "   Please review your changes carefully."
+  echo "   If this is a false positive, commit with --no-verify (use sparingly)"
+fi
+
+echo "✅ Pre-commit checks passed"
