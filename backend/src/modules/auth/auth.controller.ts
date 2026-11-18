@@ -157,6 +157,7 @@ export class AuthController {
       const accessToken = generateAccessToken({
         userId: user._id.toString(),
         role: user.role,
+        sessionId: req.user?.sessionId,
       });
 
       res.status(200).json({
@@ -193,21 +194,46 @@ export class AuthController {
         success: true,
         accessToken: result.accessToken,
       });
-    } catch (error) {
-      res.status(401).json({ error: 'Session expired, please login again' });
+    } catch (error: any) {
+      res.clearCookie('refreshToken');
+      res.status(401).json({
+        error: error?.message || 'Session expired, please login again',
+        code: 'SESSION_EXPIRED',
+      });
     }
   }
 
   /**
-   * Đăng xuất
+   * Đăng xuất (Chỉ thu hồi phiên hiện tại)
    */
   static async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { refreshToken } = req.cookies;
-      await AuthService.logout(refreshToken);
+      await AuthService.logout(refreshToken, req.user?.sessionId);
       
       res.clearCookie('refreshToken');
       res.status(200).json({ success: true, message: 'Logged out successfully' });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Đăng xuất khỏi tất cả các phiên / thiết bị
+   */
+  static async logoutAll(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user?.userId;
+      if (!userId) {
+        res.status(401).json({ error: 'Not authorized' });
+        return;
+      }
+      await AuthService.revokeAllUserSessions(userId, 'logout_all');
+      res.clearCookie('refreshToken');
+      res.status(200).json({
+        success: true,
+        message: 'Đã đăng xuất khỏi tất cả các thiết bị thành công.',
+      });
     } catch (error) {
       next(error);
     }

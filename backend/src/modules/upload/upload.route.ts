@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { UploadController } from './upload.controller';
-import { protect } from '../../middleware/auth.middleware';
+import { protect, protectOptional } from '../../middleware/auth.middleware';
 
 const router = Router();
 
@@ -16,7 +16,7 @@ const upload = multer({
 // Endpoint upload file lên Cloudflare R2 (Yêu cầu đăng nhập)
 router.post('/upload', protect, upload.single('file'), UploadController.uploadFile);
 
-// Endpoint stream file công khai từ Cloudflare R2
-router.get('/media/*', UploadController.streamMedia);
+// Endpoint stream file từ Cloudflare R2 (Video bài học bắt buộc có Signed Token 15 phút)
+router.get('/media/*', protectOptional, UploadController.streamMedia);
 
 export default router;

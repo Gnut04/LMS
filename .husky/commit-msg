@@ -1,7 +1,0 @@
-
-
-# commit-msg hook
-# Validates commit message format using commitlint
-# Enforces Conventional Commits: https://www.conventionalcommits.org/
-
-npx --no -- commitlint --edit "$1"

@@ -15,6 +15,7 @@ import { quizService, type QuizSubmitResult } from '@/services/quiz.service';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
+import { ProtectedVideoPlayer } from '@/components/player/ProtectedVideoPlayer';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion';
 import { 
   ChevronLeft, 
@@ -57,13 +58,6 @@ export function CoursePlayer() {
   // State cho bài kiểm tra Quiz
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizResult, setQuizResult] = useState<QuizSubmitResult | null>(null);
-
-  // 1. Chuyển về login nếu chưa đăng nhập
-  useEffect(() => {
-    if (!isAuthenticated) {
-      navigate('/login');
-    }
-  }, [isAuthenticated, navigate]);
 
   // 2. Lấy thông tin khóa học
   const { data: courseData, isLoading: isLoadingCourse } = useQuery({
@@ -141,6 +135,15 @@ export function CoursePlayer() {
   }, [allLessons, queryLessonId, activeLessonId, completedLessonIds, setSearchParams]);
 
   const currentLesson = allLessons.find((l) => l._id === activeLessonId) || allLessons[0];
+
+  // Nếu chưa đăng nhập và bài học đang chọn không phải là bài học xem thử công khai (isPreview), chuyển về trang login
+  useEffect(() => {
+    if (!isLoadingSyllabus && allLessons.length > 0 && !isAuthenticated) {
+      if (!currentLesson || !currentLesson.isPreview) {
+        navigate('/login');
+      }
+    }
+  }, [isAuthenticated, isLoadingSyllabus, allLessons, currentLesson, navigate]);
 
   // 7. Lấy nội dung chi tiết Quiz nếu bài học là loại quiz
   const { data: quizData, isLoading: isLoadingQuiz } = useQuery({
@@ -466,38 +469,29 @@ export function CoursePlayer() {
                   );
                 }
 
-                const resolveVideoSource = (url?: string) => {
-                  if (!url || !url.trim()) {
-                    return 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
-                  }
-                  const trimmed = url.trim();
-                  if (
-                    trimmed.startsWith('http://') ||
-                    trimmed.startsWith('https://') ||
-                    trimmed.startsWith('data:') ||
-                    trimmed.startsWith('blob:')
-                  ) {
-                    return trimmed;
-                  }
-                  if (trimmed.startsWith('/')) {
-                    return trimmed;
-                  }
-                  return `/api/v1/media/${trimmed}`;
-                };
-
-                const resolvedVideoSrc = resolveVideoSource(videoUrl);
+                const lessonProgressRecord = (progress?.progressRecords || []).find(
+                  (r: any) => r.lessonId?.toString() === currentLesson._id?.toString()
+                );
+                const savedPosition = Number(lessonProgressRecord?.lastPosition || 0);
 
                 return (
-                  <video
+                  <ProtectedVideoPlayer
                     key={currentLesson._id || 'main-video'}
-                    controls
-                    autoPlay
-                    className="w-full h-full object-contain max-h-[70vh]"
-                    src={resolvedVideoSrc}
+                    lessonId={currentLesson._id}
+                    lessonTitle={currentLesson.title}
+                    fallbackVideoUrl={videoUrl}
                     poster={course?.thumbnail || course?.thumbnailUrl || undefined}
-                  >
-                    Trình duyệt của bạn không hỗ trợ phát video HTML5.
-                  </video>
+                    userEmail={user?.email}
+                    userId={user?.id}
+                    initialPosition={savedPosition}
+                    onProgressUpdate={(currentTime, duration) => {
+                      if (course?._id && currentLesson?._id && isEnrolled) {
+                        enrollmentService
+                          .updateVideoProgress(course._id, currentLesson._id, currentTime, duration)
+                          .catch(() => {});
+                      }
+                    }}
+                  />
                 );
               })()
             ) : currentLesson.type === 'quiz' ? (

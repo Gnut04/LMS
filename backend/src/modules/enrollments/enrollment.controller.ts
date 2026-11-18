@@ -65,4 +65,29 @@ export class EnrollmentController {
       next(error);
     }
   }
+
+  static async updateVideoProgress(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.userId;
+      const userRole = req.user?.role;
+      const { courseId, lessonId, lastPosition, duration } = req.body;
+
+      if (!courseId || !lessonId || lastPosition === undefined) {
+        res.status(400).json({ error: 'courseId, lessonId and lastPosition are required' });
+        return;
+      }
+
+      const progress = await EnrollmentService.updateVideoProgress(
+        userId,
+        courseId,
+        lessonId,
+        Number(lastPosition),
+        duration ? Number(duration) : undefined,
+        userRole
+      );
+      res.status(200).json({ success: true, data: progress });
+    } catch (error) {
+      next(error);
+    }
+  }
 }

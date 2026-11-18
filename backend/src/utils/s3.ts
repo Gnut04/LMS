@@ -4,6 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
+import { sanitizeStorageFileKey } from './mediaToken';
 
 const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID?.replace(/"/g, '').trim() || '';
 const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID?.replace(/"/g, '').trim() || '';
@@ -68,14 +69,12 @@ export const uploadBufferToR2 = async (
     await fs.promises.writeFile(localFilePath, buffer);
   }
 
-  // URL truy cập công khai
-  const publicUrl = R2_PUBLIC_DOMAIN
-    ? `${R2_PUBLIC_DOMAIN.replace(/\/$/, '')}/${fileKey}`
-    : `/api/v1/media/${fileKey}`;
+  // Luôn trả về đường dẫn nội bộ /api/v1/media/... để không làm lộ R2 domain gốc
+  const internalUrl = `/api/v1/media/${fileKey}`;
 
   return {
     fileKey,
-    url: publicUrl,
+    url: internalUrl,
     fileName,
     contentType,
     fileSize: buffer.length,
@@ -83,20 +82,97 @@ export const uploadBufferToR2 = async (
 };
 
 /**
- * Get object stream from Cloudflare R2 or local disk (with full HTTP Range 206 seeking support)
+ * Get object stream from Cloudflare R2 or local disk (with full HTTP Range 206 & 416 support)
  */
-export const getObjectFromR2 = async (fileKey: string, rangeHeader?: string) => {
+export const getObjectFromR2 = async (rawFileKey: string, rangeHeader?: string) => {
+  const fileKey = sanitizeStorageFileKey(rawFileKey);
+  if (!fileKey) {
+    const err: any = new Error('Invalid file key');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+  const localFilePath = path.resolve(uploadsRoot, fileKey);
+
+  // Chống Path Traversal tuyệt đối trên ổ đĩa cục bộ
+  if (!localFilePath.startsWith(uploadsRoot + path.sep)) {
+    const err: any = new Error('Forbidden path traversal');
+    err.statusCode = 403;
+    throw err;
+  }
+
   // 1. Kiểm tra nếu có file trong thư mục uploads cục bộ
-  const localFilePath = path.join(process.cwd(), 'uploads', fileKey);
   if (fs.existsSync(localFilePath)) {
     const stats = fs.statSync(localFilePath);
+    if (!stats.isFile()) {
+      const err: any = new Error('Not a file');
+      err.statusCode = 404;
+      throw err;
+    }
     const fileSize = stats.size;
     const contentType = getMimeType(fileKey);
 
     if (rangeHeader) {
-      const parts = rangeHeader.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      if (!rangeHeader.startsWith('bytes=')) {
+        return {
+          Body: null,
+          ContentLength: 0,
+          ContentType: contentType,
+          ContentRange: `bytes */${fileSize}`,
+          statusCode: 416,
+          isLocal: true,
+        };
+      }
+
+      const rangeSpec = rangeHeader.replace(/bytes=/, '').split(',')[0].trim();
+      const parts = rangeSpec.split('-');
+      let start: number;
+      let end: number;
+
+      if (parts[0] === '') {
+        // Suffix byte-range-spec: bytes=-500 (500 bytes cuối)
+        const suffixLength = parseInt(parts[1], 10);
+        if (isNaN(suffixLength) || suffixLength <= 0) {
+          return {
+            Body: null,
+            ContentLength: 0,
+            ContentType: contentType,
+            ContentRange: `bytes */${fileSize}`,
+            statusCode: 416,
+            isLocal: true,
+          };
+        }
+        start = Math.max(0, fileSize - suffixLength);
+        end = fileSize - 1;
+      } else {
+        start = parseInt(parts[0], 10);
+        end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      }
+
+      if (
+        isNaN(start) ||
+        isNaN(end) ||
+        start < 0 ||
+        end < 0 ||
+        start >= fileSize ||
+        start > end
+      ) {
+        return {
+          Body: null,
+          ContentLength: 0,
+          ContentType: contentType,
+          ContentRange: `bytes */${fileSize}`,
+          statusCode: 416,
+          isLocal: true,
+        };
+      }
+
+      // Clamp end to fileSize - 1 per RFC 7233
+      if (end >= fileSize) {
+        end = fileSize - 1;
+      }
+
       const chunksize = end - start + 1;
       const fileStream = fs.createReadStream(localFilePath, { start, end });
 
@@ -130,16 +206,32 @@ export const getObjectFromR2 = async (fileKey: string, rangeHeader?: string) => 
   }
   const command = new GetObjectCommand(commandInput);
 
-  const response = await s3Client.send(command);
-  const detectedType = response.ContentType || getMimeType(fileKey);
-  return {
-    Body: response.Body,
-    ContentLength: response.ContentLength,
-    ContentType: detectedType,
-    ContentRange: response.ContentRange,
-    statusCode: response.$metadata?.httpStatusCode || (rangeHeader ? 206 : 200),
-    isLocal: false,
-  };
+  try {
+    const response = await s3Client.send(command);
+    const detectedType = getMimeType(fileKey) !== 'application/octet-stream'
+      ? getMimeType(fileKey)
+      : (response.ContentType || 'application/octet-stream');
+    return {
+      Body: response.Body,
+      ContentLength: response.ContentLength,
+      ContentType: detectedType,
+      ContentRange: response.ContentRange,
+      statusCode: response.$metadata?.httpStatusCode || (rangeHeader ? 206 : 200),
+      isLocal: false,
+    };
+  } catch (err: any) {
+    if (err?.name === 'InvalidRange' || err?.$metadata?.httpStatusCode === 416) {
+      return {
+        Body: null,
+        ContentLength: 0,
+        ContentType: getMimeType(fileKey),
+        ContentRange: 'bytes */*',
+        statusCode: 416,
+        isLocal: false,
+      };
+    }
+    throw err;
+  }
 };
 
 export function getMimeType(filePath: string): string {
@@ -155,6 +247,11 @@ export function getMimeType(filePath: string): string {
     '.webp': 'image/webp',
     '.mp4': 'video/mp4',
     '.webm': 'video/webm',
+    '.m3u8': 'application/vnd.apple.mpegurl',
+    '.ts': 'video/mp2t',
+    '.m4s': 'video/iso.segment',
+    '.aac': 'audio/aac',
+    '.vtt': 'text/vtt',
   };
   return map[ext] || 'application/octet-stream';
 }

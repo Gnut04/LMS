@@ -1,6 +1,31 @@
 import { Request, Response, NextFunction } from 'express';
 import { uploadBufferToR2, getObjectFromR2 } from '../../utils/s3';
+import {
+  sanitizeStorageFileKey,
+  isProtectedVideoResource,
+  verifyMediaToken,
+  rewriteHlsManifestWithToken,
+} from '../../utils/mediaToken';
+import { Lesson } from '../lessons/lesson.model';
+import { Course } from '../courses/course.model';
+import { Enrollment } from '../enrollments/enrollment.model';
+import { User } from '../users/user.model';
 import { Readable } from 'stream';
+
+async function streamToString(body: any): Promise<string> {
+  if (!body) return '';
+  if (typeof body.transformToString === 'function') {
+    return body.transformToString('utf-8');
+  }
+  if (body instanceof Readable || typeof body.pipe === 'function') {
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).toString('utf-8');
+  }
+  return '';
+}
 
 export class UploadController {
   /**
@@ -14,12 +39,13 @@ export class UploadController {
         return;
       }
 
-      const folder = (req.body.folder as string) || 'media';
+      const rawFolder = (req.body.folder as string) || 'media';
+      const safeFolder = rawFolder.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
       const result = await uploadBufferToR2(
         file.buffer,
         file.originalname,
         file.mimetype,
-        folder
+        safeFolder
       );
 
       res.status(200).json({
@@ -38,51 +64,183 @@ export class UploadController {
   }
 
   /**
-   * Stream file trực tiếp từ Cloudflare R2 về trình duyệt
+   * Stream file từ Cloudflare R2 / Local Disk về trình duyệt
+   * - Bảo vệ toàn bộ video bài học (.mp4, .webm, HLS .m3u8, .ts, .m4s) bằng Signed Token 15 phút
+   * - Hỗ trợ HTTP Range 206 Partial Content & 416 Range Not Satisfiable
    */
   static async streamMedia(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const fileKey = (req.params as any)[0] || req.params.fileKey;
+      const rawKey = (req.params as any)[0] || req.params.fileKey;
+      const fileKey = sanitizeStorageFileKey(rawKey);
       if (!fileKey) {
-        res.status(400).json({ success: false, error: 'Thiếu file key' });
+        res.status(400).json({ success: false, error: 'Đường dẫn tài nguyên không hợp lệ' });
         return;
       }
 
-      const rangeHeader = req.headers.range as string | undefined;
+      const isProtected = isProtectedVideoResource(fileKey);
+      const token = (req.query.token as string) || (req.headers['x-media-token'] as string) || '';
+
+      if (isProtected) {
+        const verification = verifyMediaToken(token, fileKey);
+        if (!verification.valid || !verification.payload) {
+          res.status(403).json({
+            success: false,
+            error: 'Truy cập video bị từ chối: Token không hợp lệ hoặc đã hết hạn.',
+            code: 'MEDIA_TOKEN_INVALID',
+          });
+          return;
+        }
+
+        const payload = verification.payload;
+
+        // Không cho phép người dùng khác sử dụng token của người dùng này
+        if (
+          req.user?.userId &&
+          payload.uid !== 'guest_preview' &&
+          req.user.userId !== payload.uid
+        ) {
+          res.status(403).json({
+            success: false,
+            error: 'Token xem video không thuộc về phiên tài khoản hiện tại.',
+            code: 'MEDIA_TOKEN_USER_MISMATCH',
+          });
+          return;
+        }
+
+        // Kiểm tra bài học và quyền thực tế trong Database
+        const lesson = await Lesson.findById(payload.lid).select('courseId isPreview isPublished').lean();
+        if (!lesson) {
+          res.status(404).json({ success: false, error: 'Bài học không tồn tại' });
+          return;
+        }
+
+        if (payload.uid === 'guest_preview') {
+          if (!lesson.isPreview) {
+            res.status(403).json({
+              success: false,
+              error: 'Bài học này không cho phép xem thử công khai.',
+            });
+            return;
+          }
+        } else {
+          const user = await User.findById(payload.uid).select('status role').lean();
+          if (!user || user.status === 'banned') {
+            res.status(403).json({
+              success: false,
+              error: 'Tài khoản không hợp lệ hoặc đã bị khóa.',
+            });
+            return;
+          }
+
+          if (!lesson.isPreview) {
+            const isAdmin = user.role === 'admin' || (user.role as string) === 'super_admin';
+            let hasAccess = isAdmin;
+
+            if (!hasAccess) {
+              const course = await Course.findById(lesson.courseId).select('instructorId').lean();
+              if (course && course.instructorId.toString() === payload.uid) {
+                hasAccess = true;
+              } else {
+                const enrolled = await Enrollment.exists({
+                  userId: payload.uid,
+                  courseId: lesson.courseId,
+                  status: { $in: ['active', 'completed'] },
+                });
+                hasAccess = Boolean(enrolled);
+              }
+            }
+
+            if (!hasAccess) {
+              res.status(403).json({
+                success: false,
+                error: 'Bạn không có quyền xem video bài học này.',
+              });
+              return;
+            }
+          }
+        }
+      }
+
+      const isHlsPlaylist = fileKey.toLowerCase().endsWith('.m3u8');
+      const rangeHeader = isHlsPlaylist ? undefined : (req.headers.range as string | undefined);
       const r2Object = await getObjectFromR2(fileKey, rangeHeader);
+
+      // Xử lý Range không hợp lệ (HTTP 416)
+      if (r2Object.statusCode === 416) {
+        if (r2Object.ContentRange) {
+          res.setHeader('Content-Range', r2Object.ContentRange);
+        }
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.status(416).end();
+        return;
+      }
+
+      // Nếu là HLS Playlist (.m3u8), gắn Signed Token vào từng segment/sub-playlist URI ở Backend
+      if (isHlsPlaylist && r2Object.Body) {
+        const rawManifest = await streamToString(r2Object.Body);
+        const signedManifest = token
+          ? rewriteHlsManifestWithToken(rawManifest, fileKey, token)
+          : rawManifest;
+        const manifestBuffer = Buffer.from(signedManifest, 'utf-8');
+
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Content-Length', manifestBuffer.length);
+        res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+        res.status(200).send(manifestBuffer);
+        return;
+      }
 
       if (r2Object.ContentType) {
         res.setHeader('Content-Type', r2Object.ContentType);
       }
-      if (r2Object.ContentLength) {
+      if (r2Object.ContentLength !== undefined) {
         res.setHeader('Content-Length', r2Object.ContentLength);
       }
       if (r2Object.ContentRange) {
         res.setHeader('Content-Range', r2Object.ContentRange);
       }
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      // Cho phép hiển thị inline trong iframe/embed (PDF, audio, video, text, image)
+
+      if (isProtected) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      }
       res.setHeader('Content-Disposition', 'inline');
 
       res.status(r2Object.statusCode || 200);
 
       if (r2Object.Body instanceof Readable) {
+        req.on('close', () => {
+          if (typeof (r2Object.Body as Readable).destroy === 'function') {
+            (r2Object.Body as Readable).destroy();
+          }
+        });
         r2Object.Body.pipe(res);
       } else if (r2Object.Body) {
         const stream = r2Object.Body as any;
         if (typeof stream.pipe === 'function') {
+          req.on('close', () => {
+            if (typeof stream.destroy === 'function') {
+              stream.destroy();
+            }
+          });
           stream.pipe(res);
         } else {
           const bytes = await r2Object.Body.transformToByteArray();
           res.end(Buffer.from(bytes));
         }
       } else {
-        res.status(404).json({ success: false, error: 'File không tồn tại trên Cloudflare R2' });
+        res.status(404).json({ success: false, error: 'Tài nguyên không tồn tại' });
       }
     } catch (error: any) {
-      if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
-        res.status(404).json({ success: false, error: 'File không tồn tại trên Cloudflare R2' });
+      if (error.statusCode === 400 || error.statusCode === 403) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404 || error.statusCode === 404) {
+        res.status(404).json({ success: false, error: 'Tài nguyên không tồn tại' });
         return;
       }
       next(error);

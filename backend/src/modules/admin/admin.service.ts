@@ -10,7 +10,7 @@ export class AdminService {
   /**
    * Thống kê tổng quan hệ thống cho Admin kèm lọc và nhóm theo ngày
    */
-  static async getSystemStats(queryDate?: string) {
+  static async getSystemStats(queryDate?: string): Promise<any> {
     // 1. Thống kê người dùng
     const [totalUsers, studentsCount, instructorsCount, adminsCount] = await Promise.all([
       User.countDocuments(),
@@ -386,6 +386,11 @@ export class AdminService {
 
     targetUser.status = isBanned ? 'banned' : 'active';
     await targetUser.save();
+
+    if (isBanned) {
+      const { AuthService } = await import('../auth/auth.service');
+      await AuthService.revokeAllUserSessions(targetUser._id.toString(), 'admin_ban');
+    }
 
     return {
       success: true,

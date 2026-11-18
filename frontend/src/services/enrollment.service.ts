@@ -1,11 +1,19 @@
 import apiClient from './api';
 
+export interface LessonProgressRecord {
+  lessonId: string;
+  completed: boolean;
+  videoProgress?: number;
+  lastPosition?: number;
+}
+
 export interface CourseProgressResponse {
   courseId: string;
   completedLessonIds: string[];
   totalLessons: number;
   completedCount: number;
   percentage: number;
+  progressRecords?: LessonProgressRecord[];
   lastAccessedAt?: string;
 }
 
@@ -55,5 +63,17 @@ export const enrollmentService = {
 
   markLessonAsDone: async (courseId: string, lessonId: string) => {
     return apiClient.patch<any, { success: boolean; data: any }>('/enrollments/progress', { courseId, lessonId });
-  }
+  },
+
+  updateVideoProgress: async (
+    courseId: string,
+    lessonId: string,
+    lastPosition: number,
+    duration?: number
+  ) => {
+    return apiClient.patch<any, { success: boolean; data: LessonProgressRecord }>(
+      '/enrollments/video-progress',
+      { courseId, lessonId, lastPosition, duration }
+    );
+  },
 };

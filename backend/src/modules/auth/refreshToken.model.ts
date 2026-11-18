@@ -27,11 +27,15 @@ import { Schema, model, Document, Types } from 'mongoose';
 export interface IRefreshToken extends Document {
   _id: Types.ObjectId;
   userId: Types.ObjectId;
-  tokenHash: string;       // SHA256 hash of the actual refresh token
-  expiresAt: Date;         // When this token expires
-  userAgent?: string;      // Browser/device info for session display
-  ip?: string;             // IP address for security tracking
-  isRevoked: boolean;      // Explicitly revoked (logout, rotation)
+  tokenHash: string;           // SHA256 hash of the current refresh token
+  previousTokenHash?: string;  // SHA256 hash of the previous rotated token (for reuse detection)
+  lastRotatedAt?: Date;        // Timestamp of last token rotation
+  expiresAt: Date;             // When this session expires
+  userAgent?: string;          // Browser/device info for session display
+  ip?: string;                 // IP address for security tracking
+  isRevoked: boolean;          // Explicitly revoked (logout, FIFO eviction, reuse detection)
+  revokedAt?: Date;
+  revokedReason?: string;
   createdAt: Date;
 }
 
@@ -47,7 +51,16 @@ const RefreshTokenSchema = new Schema<IRefreshToken>(
     tokenHash: {
       type: String,
       required: true,
-      select: false, // Never return hash in queries
+      select: false, // Never return hash in queries by default
+    },
+    previousTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    lastRotatedAt: {
+      type: Date,
+      default: null,
     },
     expiresAt: {
       type: Date,
@@ -65,6 +78,14 @@ const RefreshTokenSchema = new Schema<IRefreshToken>(
       type: Boolean,
       default: false,
     },
+    revokedAt: {
+      type: Date,
+      default: null,
+    },
+    revokedReason: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: { createdAt: true, updatedAt: false }, // Only createdAt, no updatedAt
@@ -73,8 +94,9 @@ const RefreshTokenSchema = new Schema<IRefreshToken>(
 
 // ─── Indexes ──────────────────────────────────────────────────────────────────
 
-RefreshTokenSchema.index({ userId: 1 });                        // Find all tokens of a user
-RefreshTokenSchema.index({ tokenHash: 1 });                     // Lookup by hash
+RefreshTokenSchema.index({ userId: 1, isRevoked: 1, expiresAt: 1, createdAt: 1 }); // Active sessions FIFO lookup
+RefreshTokenSchema.index({ tokenHash: 1 });                                        // Lookup by current hash
+RefreshTokenSchema.index({ previousTokenHash: 1 });                                // Lookup for reuse detection
 RefreshTokenSchema.index(
   { expiresAt: 1 },
   { expireAfterSeconds: 0 },   // ← TTL Index: MongoDB auto-deletes expired docs

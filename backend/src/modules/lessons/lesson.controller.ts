@@ -23,6 +23,23 @@ export class LessonController {
     }
   }
 
+  /**
+   * Cấp Signed Stream URL (thời hạn 15 phút) cho video bài học sau khi kiểm tra quyền trong DB
+   */
+  static async getStreamInfo(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const lessonId = req.params.id as string;
+      const userId = req.user?.userId;
+      const streamInfo = await LessonService.getAuthorizedStreamInfo(lessonId, userId);
+      res.status(200).json({
+        success: true,
+        data: streamInfo,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async create(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lesson = await LessonService.createLesson(req.params.sectionId as string, req.body);

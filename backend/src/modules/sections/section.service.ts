@@ -2,13 +2,14 @@ import { Section } from './section.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
-import { deleteFileFromR2 } from '../../utils/s3';
+import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
+import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
 
 export class SectionService {
   static async getSectionsByCourseId(
     courseId: string,
     user?: { userId: string; role: string }
-  ) {
+  ): Promise<any[]> {
     let resolvedCourseId = courseId;
     let course: any = null;
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(courseId);
@@ -65,14 +66,30 @@ export class SectionService {
     }
 
     // Gắn danh sách bài học (lessons) vào từng section, bảo vệ content nếu chưa ghi danh
+    const effectiveUid = user?.userId || 'guest_preview';
     const sectionsWithLessons = sections.map((sec) => {
       const sectionLessons = lessons
         .filter((les) => les.sectionId.toString() === sec._id.toString())
         .map((les) => {
-          // Nếu bài học có preview hoặc user đã ghi danh -> trả về đầy đủ content
+          // Nếu bài học có preview hoặc user đã ghi danh -> trả về content nhưng thay URL R2 gốc bằng Signed URL 15 phút
           if (les.isPreview || hasFullAccess) {
+            const safeContent = { ...(les.content || {}) };
+            if (safeContent.videoUrl) {
+              const extractedKey = extractFileKeyFromUrl(safeContent.videoUrl);
+              const cleanKey = extractedKey ? sanitizeStorageFileKey(extractedKey) : null;
+              if (cleanKey) {
+                const { token } = signMediaToken({
+                  userId: effectiveUid,
+                  lessonId: les._id.toString(),
+                  courseId: resolvedCourseId,
+                  fileKey: cleanKey,
+                });
+                safeContent.videoUrl = `/api/v1/media/${cleanKey}?token=${encodeURIComponent(token)}`;
+              }
+            }
             return {
               ...les,
+              content: safeContent,
               isLocked: false,
             };
           }

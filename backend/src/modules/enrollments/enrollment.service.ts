@@ -176,4 +176,63 @@ export class EnrollmentService {
 
     return progress;
   }
+
+  /**
+   * Lưu vị trí thời gian xem video hiện tại (lastPosition giây & % videoProgress)
+   */
+  static async updateVideoProgress(
+    userId: string,
+    courseId: string,
+    lessonId: string,
+    lastPosition: number,
+    duration?: number,
+    role?: string
+  ) {
+    const course = await Course.findById(courseId).select('instructorId totalLessons').lean();
+    if (!course) {
+      throw new Error('Course not found');
+    }
+
+    const isOwner = course.instructorId.toString() === userId;
+    const isAdmin = role === 'admin' || role === 'super_admin';
+
+    if (!isOwner && !isAdmin) {
+      const enrollment = await Enrollment.findOne({
+        userId,
+        courseId,
+        status: { $in: ['active', 'completed'] },
+      });
+      if (!enrollment) {
+        throw new Error('You are not enrolled in this course');
+      }
+      enrollment.lastAccessedAt = new Date();
+      await enrollment.save();
+    }
+
+    const safePosition = Math.max(0, Math.floor(Number(lastPosition) || 0));
+    let computedPct = 0;
+    if (duration && duration > 0) {
+      computedPct = Math.min(100, Math.max(0, Math.round((safePosition / duration) * 100)));
+    }
+
+    const existing = await Progress.findOne({ userId, courseId, lessonId }).lean();
+    const nextVideoProgress = Math.max(existing?.videoProgress || 0, computedPct);
+
+    const progress = await Progress.findOneAndUpdate(
+      { userId, courseId, lessonId },
+      {
+        $set: {
+          lastPosition: safePosition,
+          videoProgress: nextVideoProgress,
+        },
+        $setOnInsert: {
+          completed: false,
+          completedAt: null,
+        },
+      },
+      { new: true, upsert: true }
+    );
+
+    return progress;
+  }
 }

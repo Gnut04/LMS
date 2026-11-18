@@ -12,6 +12,9 @@ const router = Router({ mergeParams: true });
 // Public routes (Optional Auth depending on preview logic)
 router.get('/', LessonController.getBySection);
 
+// Get signed video stream URL (15-minute token, checks Enrollment / Instructor / Admin / Preview in DB)
+router.get('/:id/stream', protectOptional, LessonController.getStreamInfo);
+
 // Get specific lesson details (includes video URL if enrolled or preview)
 // Mounted directly on /lessons/:id
 router.get('/:id', protectOptional, isEnrolled, LessonController.getById);

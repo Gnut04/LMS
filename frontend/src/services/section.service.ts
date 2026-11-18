@@ -18,8 +18,21 @@ export interface Lesson {
   duration?: number;
 }
 
+export interface LessonStreamInfo {
+  lessonId: string;
+  courseId: string;
+  streamUrl: string;
+  streamType: 'hls' | 'video' | 'external';
+  expiresAt: number;
+  isPreview: boolean;
+}
+
 export const sectionService = {
   getSectionsByCourse: async (courseId: string) => {
     return apiClient.get<any, { success: boolean; data: Section[] }>(`/courses/${courseId}/sections`);
-  }
+  },
+
+  getLessonStreamInfo: async (lessonId: string) => {
+    return apiClient.get<any, { success: boolean; data: LessonStreamInfo }>(`/lessons/${lessonId}/stream`);
+  },
 };

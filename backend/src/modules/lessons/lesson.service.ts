@@ -1,9 +1,119 @@
 import { Lesson } from './lesson.model';
 import { Section } from '../sections/section.model';
 import { Course } from '../courses/course.model';
-import { deleteFileFromR2 } from '../../utils/s3';
+import { Enrollment } from '../enrollments/enrollment.model';
+import { User } from '../users/user.model';
+import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
+import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
+import { Errors } from '../../common/errors/AppError';
 
 export class LessonService {
+  /**
+   * Kiểm tra quyền thực tế trong Database và cấp Signed Stream URL có thời hạn 15 phút
+   */
+  static async getAuthorizedStreamInfo(lessonId: string, requestUserId?: string) {
+    if (!lessonId || !/^[0-9a-fA-F]{24}$/.test(lessonId)) {
+      throw Errors.badRequest('Mã bài học không hợp lệ');
+    }
+
+    const lesson = await Lesson.findById(lessonId).lean();
+    if (!lesson) {
+      throw Errors.notFound('Bài học không tồn tại');
+    }
+
+    const course = await Course.findById(lesson.courseId).select('instructorId status').lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học không tồn tại');
+    }
+
+    let effectiveUserId = 'guest_preview';
+    let hasAccess = false;
+
+    if (requestUserId && /^[0-9a-fA-F]{24}$/.test(requestUserId)) {
+      const dbUser = await User.findById(requestUserId).select('role status').lean();
+      if (!dbUser || dbUser.status === 'banned') {
+        throw Errors.forbidden('Tài khoản của bạn không hợp lệ hoặc đã bị khóa.');
+      }
+
+      effectiveUserId = dbUser._id.toString();
+
+      // 1. Admin / Super Admin
+      if (dbUser.role === 'admin' || (dbUser.role as string) === 'super_admin') {
+        hasAccess = true;
+      }
+      // 2. Instructor sở hữu khóa học
+      else if (course.instructorId.toString() === effectiveUserId) {
+        hasAccess = true;
+      }
+      // 3. Học viên đã đăng ký khóa học hợp lệ (Enrollment active/completed và chưa hết hạn)
+      else {
+        const enrollment = await Enrollment.findOne({
+          userId: effectiveUserId,
+          courseId: lesson.courseId,
+          status: { $in: ['active', 'completed'] },
+        }).lean();
+
+        if (enrollment) {
+          const isExpired = enrollment.expiresAt && new Date(enrollment.expiresAt) < new Date();
+          if (!isExpired) {
+            hasAccess = true;
+          }
+        }
+      }
+    }
+
+    // 4. Bài học được đánh dấu xem thử công khai (Preview)
+    if (!hasAccess && lesson.isPreview && course.status === 'published') {
+      hasAccess = true;
+    }
+
+    if (!hasAccess) {
+      if (!requestUserId) {
+        throw Errors.unauthorized('Vui lòng đăng nhập để xem bài học này.');
+      }
+      throw Errors.forbidden('Bạn cần đăng ký khóa học để có quyền xem video bài giảng này.');
+    }
+
+    const rawVideoUrl = lesson.content?.videoUrl || '';
+    const extractedKey = extractFileKeyFromUrl(rawVideoUrl);
+    const cleanFileKey = extractedKey ? sanitizeStorageFileKey(extractedKey) : null;
+
+    if (cleanFileKey) {
+      const { token, expiresAt } = signMediaToken({
+        userId: effectiveUserId,
+        lessonId: lesson._id.toString(),
+        courseId: lesson.courseId.toString(),
+        fileKey: cleanFileKey,
+      });
+
+      const signedStreamUrl = `/api/v1/media/${cleanFileKey}?token=${encodeURIComponent(token)}`;
+      const isHls = cleanFileKey.toLowerCase().endsWith('.m3u8');
+
+      return {
+        lessonId: lesson._id.toString(),
+        courseId: lesson.courseId.toString(),
+        streamUrl: signedStreamUrl,
+        streamType: isHls ? 'hls' : 'video',
+        expiresAt,
+        isPreview: Boolean(lesson.isPreview),
+      };
+    }
+
+    // Trường hợp link YouTube hoặc video sample bên ngoài
+    const fallbackUrl =
+      rawVideoUrl.trim() ||
+      'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+    const isExternalHls = fallbackUrl.toLowerCase().includes('.m3u8');
+
+    return {
+      lessonId: lesson._id.toString(),
+      courseId: lesson.courseId.toString(),
+      streamUrl: fallbackUrl,
+      streamType: isExternalHls ? 'hls' : 'external',
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      isPreview: Boolean(lesson.isPreview),
+    };
+  }
   static async getLessonsBySectionId(sectionId: string, publicOnly = false) {
     const filter: any = { sectionId };
     if (publicOnly) {

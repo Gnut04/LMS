@@ -10,7 +10,56 @@ import { generateAccessToken, generateRefreshToken } from '../../utils/jwt';
 import { Errors } from '../../common/errors/AppError';
 import { EmailService } from '../../services/email.service';
 
+export const MAX_ACTIVE_SESSIONS = 3;
+
 export class AuthService {
+  /**
+   * Thu hồi tất cả các phiên đăng nhập đang hoạt động của một người dùng
+   * Dùng khi: Logout All, Khóa tài khoản, Đặt lại mật khẩu, Phát hiện Reuse Token
+   */
+  static async revokeAllUserSessions(userId: string, reason = 'security_revocation'): Promise<void> {
+    await RefreshToken.updateMany(
+      { userId, isRevoked: false },
+      {
+        $set: {
+          isRevoked: true,
+          revokedAt: new Date(),
+          revokedReason: reason,
+        },
+      }
+    );
+  }
+
+  /**
+   * Đảm bảo số phiên đăng nhập hợp lệ của tài khoản không vượt quá MAX_ACTIVE_SESSIONS (FIFO)
+   */
+  private static async evictOldestSessionsIfNeeded(userId: string, maxAllowedBeforeNew: number): Promise<void> {
+    const now = new Date();
+    const activeSessions = await RefreshToken.find({
+      userId,
+      isRevoked: false,
+      expiresAt: { $gt: now },
+    })
+      .sort({ createdAt: 1, _id: 1 }) // Cũ nhất đứng trước (FIFO)
+      .select('_id')
+      .lean();
+
+    if (activeSessions.length > maxAllowedBeforeNew) {
+      const countToRevoke = activeSessions.length - maxAllowedBeforeNew;
+      const idsToRevoke = activeSessions.slice(0, countToRevoke).map((s) => s._id);
+
+      await RefreshToken.updateMany(
+        { _id: { $in: idsToRevoke }, isRevoked: false },
+        {
+          $set: {
+            isRevoked: true,
+            revokedAt: now,
+            revokedReason: 'max_sessions_exceeded_fifo',
+          },
+        }
+      );
+    }
+  }
   /**
    * Đăng ký tài khoản mới (Học viên hoặc Giảng viên)
    * Tự động sinh mã OTP 6 số và gửi email xác thực
@@ -202,6 +251,9 @@ export class AuthService {
     user.lockUntil = undefined;
     await user.save();
 
+    // Thu hồi tất cả các phiên đăng nhập hiện có sau khi đặt lại mật khẩu
+    await AuthService.revokeAllUserSessions(user._id.toString(), 'password_reset');
+
     return {
       success: true,
       message: 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới.',
@@ -209,7 +261,7 @@ export class AuthService {
   }
 
   /**
-   * Login user and return tokens
+   * Login user and return tokens (Enforces max 3 active sessions with FIFO eviction)
    */
   static async login(email: string, password: string, ip?: string, userAgent?: string) {
     const user = await User.findOne({ email }).select('+passwordHash');
@@ -243,44 +295,80 @@ export class AuthService {
     user.lastLoginAt = new Date();
     await user.save();
 
-    // Generate tokens
-    const accessToken = generateAccessToken({
-      userId: user._id.toString(),
-      role: user.role,
-    });
+    const userIdStr = user._id.toString();
+
+    // 1. Kiểm tra số phiên đang hoạt động và thu hồi phiên cũ nhất (FIFO) để chừa chỗ cho phiên mới
+    await AuthService.evictOldestSessionsIfNeeded(userIdStr, MAX_ACTIVE_SESSIONS - 1);
 
     const refreshToken = generateRefreshToken();
     const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
-    // Save refresh token to DB
+    // 2. Tạo phiên đăng nhập mới trong DB
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-    await RefreshToken.create({
+    const sessionDoc = await RefreshToken.create({
       tokenHash,
       userId: user._id,
       expiresAt,
-      ip,
-      userAgent,
+      ip: ip || null,
+      userAgent: userAgent || null,
+      isRevoked: false,
+    });
+
+    // 3. Chống race condition khi có nhiều request đăng nhập đồng thời: đảm bảo tổng phiên hợp lệ <= 3
+    await AuthService.evictOldestSessionsIfNeeded(userIdStr, MAX_ACTIVE_SESSIONS);
+
+    const sessionId = sessionDoc._id.toString();
+
+    // 4. Tạo Access Token có gắn sessionId
+    const accessToken = generateAccessToken({
+      userId: userIdStr,
+      role: user.role,
+      sessionId,
     });
 
     return {
       user,
       accessToken,
       refreshToken,
+      sessionId,
     };
   }
 
   /**
-   * Refresh access token
+   * Refresh access token with in-place Rotation & Reuse Detection
    */
   static async refreshToken(oldRefreshToken: string, ip?: string, userAgent?: string) {
     if (!oldRefreshToken) {
       throw Errors.unauthorized('No refresh token provided');
     }
 
-    const oldTokenHash = crypto.createHash('sha256').update(oldRefreshToken).digest('hex');
-    const rtDoc = await RefreshToken.findOne({ tokenHash: oldTokenHash }).select('+tokenHash');
-    if (!rtDoc || rtDoc.isRevoked || rtDoc.expiresAt < new Date()) {
+    const incomingHash = crypto.createHash('sha256').update(oldRefreshToken).digest('hex');
+    const rtDoc = await RefreshToken.findOne({
+      $or: [{ tokenHash: incomingHash }, { previousTokenHash: incomingHash }],
+    }).select('+tokenHash +previousTokenHash');
+
+    if (!rtDoc) {
       throw Errors.unauthorized('Invalid or expired refresh token');
+    }
+
+    // Phát hiện sử dụng lại Refresh Token cũ (Refresh Token Reuse Detection)
+    const isReusedOldToken = rtDoc.previousTokenHash === incomingHash && rtDoc.tokenHash !== incomingHash;
+    if (isReusedOldToken) {
+      // Thu hồi toàn bộ phiên của user theo chính sách bảo mật chống đánh cắp token
+      await AuthService.revokeAllUserSessions(rtDoc.userId.toString(), 'refresh_token_reuse_detected');
+      throw Errors.unauthorized('Phát hiện sử dụng lại Refresh Token cũ. Tất cả phiên đăng nhập đã bị thu hồi vì lý do bảo mật.');
+    }
+
+    if (rtDoc.isRevoked) {
+      throw Errors.unauthorized('Phiên đăng nhập đã bị thu hồi hoặc đăng nhập trên thiết bị khác.');
+    }
+
+    if (rtDoc.expiresAt < new Date()) {
+      rtDoc.isRevoked = true;
+      rtDoc.revokedAt = new Date();
+      rtDoc.revokedReason = 'expired';
+      await rtDoc.save();
+      throw Errors.unauthorized('Refresh token expired');
     }
 
     const user = await User.findById(rtDoc.userId);
@@ -289,48 +377,80 @@ export class AuthService {
     }
 
     if (user.status === 'banned') {
+      await AuthService.revokeAllUserSessions(user._id.toString(), 'user_banned');
       throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
     }
 
-    // Revoke old token (Token rotation)
-    rtDoc.isRevoked = true;
-    await rtDoc.save();
+    // Tạo Refresh Token mới và xoay vòng (Rotation) ngay trên cùng bản ghi phiên (giữ nguyên sessionId)
+    const newRefreshToken = generateRefreshToken();
+    const newTokenHash = crypto.createHash('sha256').update(newRefreshToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    // Generate new tokens
+    const updatedSession = await RefreshToken.findOneAndUpdate(
+      {
+        _id: rtDoc._id,
+        tokenHash: incomingHash,
+        isRevoked: false,
+      },
+      {
+        $set: {
+          previousTokenHash: incomingHash,
+          tokenHash: newTokenHash,
+          lastRotatedAt: new Date(),
+          expiresAt,
+          ip: ip || rtDoc.ip,
+          userAgent: userAgent || rtDoc.userAgent,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedSession) {
+      throw Errors.unauthorized('Phiên đăng nhập không hợp lệ hoặc đã được làm mới bởi một yêu cầu khác.');
+    }
+
+    const sessionId = updatedSession._id.toString();
+
     const newAccessToken = generateAccessToken({
       userId: user._id.toString(),
       role: user.role,
-    });
-
-    const newRefreshToken = generateRefreshToken();
-    const newTokenHash = crypto.createHash('sha256').update(newRefreshToken).digest('hex');
-
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    await RefreshToken.create({
-      tokenHash: newTokenHash,
-      userId: user._id,
-      expiresAt,
-      ip,
-      userAgent,
+      sessionId,
     });
 
     return {
       accessToken: newAccessToken,
       refreshToken: newRefreshToken,
       user,
+      sessionId,
     };
   }
 
   /**
-   * Logout user and revoke token
+   * Logout user and revoke ONLY the current session
    */
-  static async logout(refreshTokenString?: string) {
+  static async logout(refreshTokenString?: string, sessionId?: string) {
+    const now = new Date();
     if (refreshTokenString) {
       const tokenHash = crypto.createHash('sha256').update(refreshTokenString).digest('hex');
       await RefreshToken.findOneAndUpdate(
-        { tokenHash },
-        { isRevoked: true }
+        { $or: [{ tokenHash }, { previousTokenHash: tokenHash }] },
+        {
+          $set: {
+            isRevoked: true,
+            revokedAt: now,
+            revokedReason: 'single_logout',
+          },
+        }
       );
+    }
+    if (sessionId && /^[0-9a-fA-F]{24}$/.test(sessionId)) {
+      await RefreshToken.findByIdAndUpdate(sessionId, {
+        $set: {
+          isRevoked: true,
+          revokedAt: now,
+          revokedReason: 'single_logout',
+        },
+      });
     }
     return { success: true };
   }

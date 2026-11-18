@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../utils/jwt';
 import { User } from '../modules/users/user.model';
+import { RefreshToken } from '../modules/auth/refreshToken.model';
 
 // Extend Express Request interface to include user
 declare global {
@@ -9,6 +10,22 @@ declare global {
       user?: JwtPayload;
     }
   }
+}
+
+/**
+ * Kiểm tra phiên đăng nhập (sessionId) trong DB còn hợp lệ và chưa bị thu hồi hay không
+ */
+async function isSessionActive(userId: string, sessionId?: string): Promise<boolean> {
+  if (!sessionId || !/^[0-9a-fA-F]{24}$/.test(sessionId)) {
+    return false;
+  }
+  const activeSession = await RefreshToken.exists({
+    _id: sessionId,
+    userId,
+    isRevoked: false,
+    expiresAt: { $gt: new Date() },
+  });
+  return Boolean(activeSession);
 }
 
 /**
@@ -29,15 +46,29 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
 
   try {
     const decoded = verifyAccessToken(token);
-    
-    // Kiểm tra trạng thái tài khoản trong DB (ngăn chặn tài khoản bị khóa)
-    const user = await User.findById(decoded.userId).select('status');
+
+    // 1. Kiểm tra trạng thái tài khoản trong DB (ngăn chặn tài khoản bị khóa)
+    const user = await User.findById(decoded.userId).select('status role');
     if (!user || user.status === 'banned') {
       res.status(403).json({ error: 'Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ.' });
       return;
     }
 
-    req.user = decoded;
+    // 2. Kiểm tra phiên đăng nhập (sessionId) trong DB
+    const sessionValid = await isSessionActive(decoded.userId, decoded.sessionId);
+    if (!sessionValid) {
+      res.status(401).json({
+        error: 'Phiên đăng nhập đã hết hiệu lực hoặc tài khoản đã đăng nhập trên thiết bị khác (tối đa 3 phiên).',
+        code: 'SESSION_REVOKED',
+      });
+      return;
+    }
+
+    req.user = {
+      userId: decoded.userId,
+      role: user.role || decoded.role,
+      sessionId: decoded.sessionId,
+    };
     next();
   } catch (err) {
     res.status(401).json({ error: 'Not authorized to access this route, token invalid or expired' });
@@ -67,9 +98,16 @@ export const protectOptional = async (
 
   try {
     const decoded = verifyAccessToken(token);
-    const user = await User.findById(decoded.userId).select('status');
+    const user = await User.findById(decoded.userId).select('status role');
     if (user && user.status !== 'banned') {
-      req.user = decoded;
+      const sessionValid = await isSessionActive(decoded.userId, decoded.sessionId);
+      if (sessionValid) {
+        req.user = {
+          userId: decoded.userId,
+          role: user.role || decoded.role,
+          sessionId: decoded.sessionId,
+        };
+      }
     }
     next();
   } catch (err) {
