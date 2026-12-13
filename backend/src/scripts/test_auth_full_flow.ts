@@ -132,10 +132,10 @@ async function runAuthFullFlowTest() {
     console.log('\n📌 Test 6: Yêu cầu khôi phục mật khẩu (Forgot Password)');
     const forgotResult = await AuthService.forgotPassword(studentEmail);
     console.log(`   -> Kết quả: "${forgotResult.message}"`);
-    console.log(`   -> Mã OTP reset nhận được: ${forgotResult.otp}`);
 
     const resetUser = await User.findById(dbStudent?._id).select('+passwordResetToken +passwordResetExpires');
-    if (resetUser?.passwordResetToken === forgotResult.otp && resetUser?.passwordResetExpires) {
+    if (resetUser?.passwordResetToken && resetUser?.passwordResetExpires) {
+      console.log(`   -> Mã OTP reset đã được lưu: ${resetUser.passwordResetToken}`);
       console.log('   ✅ PASS Test 6: Tạo mã OTP khôi phục mật khẩu thành công.');
     } else {
       throw new Error('Test 6 FAILED: Không lưu mã resetToken vào database!');
@@ -145,7 +145,7 @@ async function runAuthFullFlowTest() {
     console.log('\n📌 Test 7: Đặt lại mật khẩu mới bằng mã OTP');
     const resetResult = await AuthService.resetPassword({
       email: studentEmail,
-      otp: forgotResult.otp!,
+      otp: resetUser.passwordResetToken,
       newPassword,
     });
     console.log(`   -> Kết quả: "${resetResult.message}"`);

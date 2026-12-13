@@ -65,6 +65,35 @@ const envSchema = z.object({
   // Rate Limiting
   RATE_LIMIT_WINDOW_MS: z.coerce.number().positive().default(900000), // 15 minutes
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().positive().default(100),
+
+  // Security Secrets (required in production)
+  MEDIA_STREAM_SECRET: z.string().optional(),
+  OTP_HASH_SECRET: z.string().optional(),
+  REDIS_URL: z.string().optional(),
+}).superRefine((data, ctx) => {
+  if (data.NODE_ENV === 'production') {
+    if (!data.MEDIA_STREAM_SECRET || data.MEDIA_STREAM_SECRET.length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MEDIA_STREAM_SECRET'],
+        message: 'MEDIA_STREAM_SECRET must be at least 32 characters in production',
+      });
+    }
+    if (data.MEDIA_STREAM_SECRET === 'lms_media_stream_secret_fallback_key_2026') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MEDIA_STREAM_SECRET'],
+        message: 'MEDIA_STREAM_SECRET must not use an insecure default value',
+      });
+    }
+    if (!data.OTP_HASH_SECRET || data.OTP_HASH_SECRET.length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['OTP_HASH_SECRET'],
+        message: 'OTP_HASH_SECRET must be at least 32 characters in production',
+      });
+    }
+  }
 });
 
 // Validate

@@ -43,6 +43,11 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'lms-auth',
+      // Chỉ lưu thông tin hiển thị tối thiểu; tuyệt đối không lưu accessToken vào localStorage
+      partialize: (state) => ({
+        user: state.user,
+        isAuthenticated: state.isAuthenticated,
+      }),
     }
   )
 );

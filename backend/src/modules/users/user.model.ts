@@ -44,6 +44,7 @@ export interface IUser extends Document {
   passwordResetToken?: string;
   passwordResetExpires?: Date;
   // Security
+  otpAttempts: number;
   loginAttempts: number;
   lockUntil?: Date;
   lastLoginAt?: Date;
@@ -116,6 +117,7 @@ const UserSchema = new Schema<IUser>(
     passwordResetExpires: { type: Date, select: false, default: null },
 
     // Brute force protection
+    otpAttempts: { type: Number, select: false, default: 0 },
     loginAttempts: { type: Number, default: 0 },
     lockUntil: { type: Date, default: null },
 

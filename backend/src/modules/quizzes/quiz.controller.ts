@@ -2,7 +2,7 @@
  * backend/src/modules/quizzes/quiz.controller.ts
  */
 
-import { Request, Response } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import { QuizService } from './quiz.service';
 
 export class QuizController {
@@ -10,25 +10,23 @@ export class QuizController {
    * Lấy đề thi trắc nghiệm theo bài học
    * GET /api/v1/quizzes/lesson/:lessonId
    */
-  static async getQuiz(req: Request, res: Response): Promise<void> {
+  static async getQuiz(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lessonId = String(req.params.lessonId || '');
       const user = (req as any).user;
-      const isInstructorOrAdmin =
-        user?.role === 'instructor' || user?.role === 'admin' || user?.role === 'super_admin';
+      const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
 
-      // Ẩn đáp án đối với học viên, hiện đáp án cho giảng viên/admin
-      const quiz = await QuizService.getQuizByLessonId(lessonId, !isInstructorOrAdmin);
+      const quiz = await QuizService.getQuizByLessonId(lessonId, !isAdmin, {
+        userId: String(user?.userId || ''),
+        role: String(user?.role || 'student'),
+      });
 
       res.status(200).json({
         success: true,
         data: quiz,
       });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Lỗi lấy thông tin bài kiểm tra',
-      });
+      next(error);
     }
   }
 
@@ -36,18 +34,24 @@ export class QuizController {
    * Giảng viên lưu bộ câu hỏi bài kiểm tra
    * POST /api/v1/quizzes/lesson/:lessonId
    */
-  static async saveQuiz(req: Request, res: Response): Promise<void> {
+  static async saveQuiz(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lessonId = String(req.params.lessonId || '');
-      const userId = (req as any).user.userId;
+      const user = (req as any).user;
+      const userId = String(user.userId);
       const { title, description, passingScore, questions } = req.body;
 
-      const quiz = await QuizService.saveQuiz(userId, lessonId, {
-        title,
-        description,
-        passingScore,
-        questions,
-      });
+      const quiz = await QuizService.saveQuiz(
+        userId,
+        lessonId,
+        {
+          title,
+          description,
+          passingScore,
+          questions,
+        },
+        user.role
+      );
 
       res.status(200).json({
         success: true,
@@ -55,10 +59,7 @@ export class QuizController {
         data: quiz,
       });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Lỗi lưu bài kiểm tra',
-      });
+      next(error);
     }
   }
 

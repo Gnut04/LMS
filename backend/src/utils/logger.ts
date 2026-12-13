@@ -20,6 +20,15 @@
 
 import winston from 'winston';
 import { env } from '../config/env';
+import { getRequestId } from './requestContext';
+
+const injectRequestId = winston.format((info) => {
+  const requestId = getRequestId();
+  if (requestId && !info.requestId) {
+    info.requestId = requestId;
+  }
+  return info;
+});
 
 const { combine, timestamp, printf, colorize, errors, json } = winston.format;
 
@@ -46,7 +55,7 @@ const prodFormat = combine(
 // ─── Logger Instance ──────────────────────────────────────────────────────────
 export const logger = winston.createLogger({
   level: env.NODE_ENV === 'production' ? 'info' : 'debug',
-  format: env.NODE_ENV === 'production' ? prodFormat : devFormat,
+  format: combine(injectRequestId(), env.NODE_ENV === 'production' ? prodFormat : devFormat),
   defaultMeta: {
     service: 'lms-backend',
     environment: env.NODE_ENV,

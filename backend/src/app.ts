@@ -20,6 +20,7 @@
  */
 
 import express, { Application } from 'express';
+import mongoose from 'mongoose';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -40,11 +41,25 @@ import notificationRoutes from './modules/notifications/notification.route';
 import userRoutes from './modules/users/user.route';
 
 import { corsOptions } from './config/cors';
-import { env, isDev } from './config/env';
+import { env, isDev, isTest } from './config/env';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware';
+import { apiRateLimiter } from './middleware/rateLimit.middleware';
+import { noSqlSanitize } from './middleware/sanitize.middleware';
+import { requestIdMiddleware } from './middleware/requestId.middleware';
 import { httpLogStream } from './utils/logger';
 
 const app: Application = express();
+
+// ─── 0. Request ID Correlation ────────────────────────────────────────────────
+app.use(requestIdMiddleware);
+
+let serverShuttingDown = false;
+export function setServerShuttingDown(value: boolean): void {
+  serverShuttingDown = value;
+}
+export function isServerShuttingDown(): boolean {
+  return serverShuttingDown;
+}
 
 // ─── 1. Security Headers ──────────────────────────────────────────────────────
 // helmet sets: Content-Security-Policy, X-Frame-Options, X-XSS-Protection, etc.
@@ -62,9 +77,10 @@ app.use(helmet({
 // ─── 2. CORS ──────────────────────────────────────────────────────────────────
 app.use(cors(corsOptions));
 
-// ─── 3. Body Parsing ──────────────────────────────────────────────────────────
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
+// ─── 3. Body Parsing & NoSQL Sanitization ─────────────────────────────────────
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+app.use(noSqlSanitize);
 
 // ─── 4. Cookie Parsing ────────────────────────────────────────────────────────
 // Required to read req.cookies (refresh token stored in HTTP-only cookie)
@@ -83,10 +99,8 @@ if (!isDev) {
   app.set('trust proxy', 1);
 }
 
-// ─── 7. Health Check ─────────────────────────────────────────────────────────
-// Public endpoint — no auth required
-// Used by: Docker healthcheck, load balancer, monitoring
-app.get('/health', (_req, res) => {
+// ─── 7. Health Checks (Liveness & Readiness) ─────────────────────────────────
+app.get(['/health', '/health/live'], (_req, res) => {
   res.status(200).json({
     success: true,
     message: 'LMS API is running',
@@ -99,14 +113,35 @@ app.get('/health', (_req, res) => {
   });
 });
 
-// ─── 8. API Routes ────────────────────────────────────────────────────────────
+app.get('/health/ready', (_req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  const ready = dbReady && !serverShuttingDown;
+
+  res.status(ready ? 200 : 503).json({
+    success: ready,
+    message: ready ? 'LMS API is ready' : 'LMS API is not ready',
+    data: {
+      status: ready ? 'ok' : 'degraded',
+      dbConnected: dbReady,
+      shuttingDown: serverShuttingDown,
+      timestamp: new Date().toISOString(),
+      environment: env.NODE_ENV,
+      version: '1.0.0',
+    },
+  });
+});
+
+// ─── 8. API Routes & Global Rate Limit ────────────────────────────────────────
+app.use('/api/v1', apiRateLimiter);
 // Routes will be added here as we build each module:
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/categories', categoryRoutes);
 app.use('/api/v1/courses', courseRoutes);
 app.use('/api/v1/lessons', lessonRoutes);
 app.use('/api/v1/orders', orderRoutes);
-app.use('/api/v1/payments', paymentRoutes);
+if (isDev || isTest) {
+  app.use('/api/v1/payments', paymentRoutes);
+}
 app.use('/api/v1/enrollments', enrollmentRoutes);
 app.use('/api/v1/discussions', discussionRoutes);
 app.use('/api/v1/admin', adminRoutes);

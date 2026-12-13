@@ -70,7 +70,7 @@ export class OrderService {
 
     // Nếu cổng là loại hoàn tất trực tiếp (Free Gateway)
     if (gatewayResult.isDirectComplete) {
-      const completedOrder = await this.completeOrder(order.id, `free_${Date.now()}`);
+      const completedOrder = await this.completeOrder(order.id, `free_${order.id}_${Date.now()}`);
       return {
         success: true,
         isEnrolled: true,
@@ -112,8 +112,22 @@ export class OrderService {
     if (mongoose.Types.ObjectId.isValid(ipnResult.orderId)) {
       order = await Order.findById(ipnResult.orderId);
     } else if (ipnResult.orderId && ipnResult.orderId.length >= 6) {
-      const allPendingOrders = await Order.find({ status: 'pending' }).sort({ createdAt: -1 });
-      order = allPendingOrders.find((o) => o.id.toLowerCase().endsWith(ipnResult.orderId.toLowerCase())) || null;
+      const normalizedCode = ipnResult.orderId.trim().toUpperCase();
+      // Indexed O(1) lookup via orderCode first
+      order = await Order.findOne({ orderCode: normalizedCode }).sort({ createdAt: -1 });
+
+      // Bounded fallback only for legacy orders without orderCode
+      if (!order) {
+        const legacyPending = await Order.find({
+          status: 'pending',
+          orderCode: { $exists: false },
+        })
+          .select('_id userId courseId amount status paymentMethod transactionId')
+          .sort({ createdAt: -1 })
+          .limit(50);
+        order =
+          legacyPending.find((o) => o.id.toUpperCase().endsWith(normalizedCode)) || null;
+      }
     }
 
     if (!order) {
@@ -122,12 +136,58 @@ export class OrderService {
     }
 
     if (ipnResult.isSuccess) {
+      if (order.status === 'completed') {
+        return { success: true, message: 'Đơn hàng đã được hoàn tất trước đó' };
+      }
+      if (order.status === 'cancelled') {
+        logger.warn(`[Payment IPN] Đơn hàng #${order.id} đã bị hủy trước đó`);
+        return { success: false, message: 'Order already cancelled' };
+      }
+
+      // Kiểm tra currency nếu gateway có trả về
+      const rawCurrency = ipnResult.raw?.currency || ipnResult.raw?.currCode || ipnResult.raw?.vnp_CurrCode;
+      if (rawCurrency && String(rawCurrency).toUpperCase() !== 'VND') {
+        logger.error(
+          `[Payment IPN] Sai loại tiền tệ cho đơn hàng #${order.id} (Txn: ${ipnResult.transactionId}): ${rawCurrency}`
+        );
+        return { success: false, message: 'Invalid currency' };
+      }
+
+      // Đối soát chính xác số tiền thanh toán (không chấp nhận thiếu hoặc thừa)
+      const paidAmount = Number(ipnResult.amount);
+      if (!Number.isFinite(paidAmount) || paidAmount <= 0 || paidAmount !== order.amount) {
+        logger.error(
+          `[Payment IPN] Số tiền không khớp cho đơn hàng #${order.id} (Txn: ${ipnResult.transactionId}): nhận ${paidAmount}, cần ${order.amount}`
+        );
+        return {
+          success: false,
+          message: paidAmount < order.amount ? 'Insufficient payment amount' : 'Payment amount mismatch',
+        };
+      }
+
+      // Chặn tái sử dụng transactionId đã dùng cho đơn hàng khác
+      if (ipnResult.transactionId) {
+        const duplicateTxn = await Order.findOne({
+          _id: { $ne: order._id },
+          transactionId: ipnResult.transactionId,
+          status: 'completed',
+        }).lean();
+        if (duplicateTxn) {
+          logger.error(
+            `[Payment IPN] Transaction ID đã được sử dụng cho đơn hàng khác: ${ipnResult.transactionId}`
+          );
+          return { success: false, message: 'Duplicate transactionId' };
+        }
+      }
+
       await this.completeOrder(order.id, ipnResult.transactionId);
       logger.info(`[Payment IPN] Đơn hàng #${order.id} hoàn tất thành công qua [ ${gatewayName} ]`);
     } else {
-      order.status = 'failed';
-      await order.save();
-      logger.warn(`[Payment IPN] Đơn hàng #${order.id} thanh toán thất bại`);
+      if (order.status === 'pending') {
+        order.status = 'failed';
+        await order.save();
+        logger.warn(`[Payment IPN] Đơn hàng #${order.id} thanh toán thất bại`);
+      }
     }
 
     return { success: true, message: ipnResult.message };
@@ -149,35 +209,65 @@ export class OrderService {
       throw Errors.notFound('Không tìm thấy thông tin đơn hàng.');
     }
 
-    if (returnResult.isSuccess && order.status !== 'completed') {
-      await this.completeOrder(order.id, returnResult.transactionId || `return_${Date.now()}`);
-    } else if (!returnResult.isSuccess && order.status === 'pending') {
+    // Chỉ gateway có chữ ký cryptographic trên Return URL (như VNPay) mới được phép cập nhật trạng thái đơn hàng
+    const supportsVerifiedReturn = gatewayName === 'vnpay';
+
+    if (supportsVerifiedReturn && returnResult.isSuccess && order.status !== 'completed') {
+      const rawCurrency = query?.vnp_CurrCode || query?.currency;
+      const currencyValid = !rawCurrency || String(rawCurrency).toUpperCase() === 'VND';
+      const paidAmount = Number(returnResult.amount);
+      const amountMatches = Number.isFinite(paidAmount) && paidAmount > 0 && paidAmount === order.amount;
+
+      let duplicateTxn = null;
+      if (returnResult.transactionId) {
+        duplicateTxn = await Order.findOne({
+          _id: { $ne: order._id },
+          transactionId: returnResult.transactionId,
+          status: 'completed',
+        }).lean();
+      }
+
+      if (!currencyValid || !amountMatches || duplicateTxn) {
+        logger.error(
+          `[Payment Return] Đối soát giao dịch thất bại cho đơn hàng #${order.id} (Txn: ${returnResult.transactionId})`
+        );
+      } else {
+        await this.completeOrder(order.id, returnResult.transactionId || `return_${order.id}_${Date.now()}`);
+      }
+    } else if (supportsVerifiedReturn && !returnResult.isSuccess && order.status === 'pending') {
       order.status = 'failed';
       await order.save();
     }
 
     const reloadedOrder = await Order.findById(returnResult.orderId).populate('courseId');
+    const isOrderCompleted = reloadedOrder?.status === 'completed';
 
     return {
-      success: returnResult.isSuccess,
+      success: supportsVerifiedReturn ? (returnResult.isSuccess && isOrderCompleted) : isOrderCompleted,
       order: reloadedOrder,
       course: reloadedOrder?.courseId,
-      message: returnResult.message,
+      message: supportsVerifiedReturn
+        ? (isOrderCompleted ? returnResult.message : 'Giao dịch chưa được xác nhận hoàn tất.')
+        : (isOrderCompleted ? returnResult.message : 'Đơn hàng đang chờ xác nhận thanh toán từ hệ thống.'),
     };
   }
 
   /**
-   * 4. Hoàn tất đơn hàng, kích hoạt Enrollment và ghi nhận doanh thu
+   * 4. Hoàn tất đơn hàng, kích hoạt Enrollment và ghi nhận doanh thu (Atomic Idempotency)
    */
   static async completeOrder(orderId: string, transactionId: string) {
-    const order = await Order.findById(orderId);
-    if (!order) throw new Error('Order not found');
-    if (order.status === 'completed') return order; // Idempotent check
+    // Atomic state transition: chỉ duy nhất 1 request chuyển được từ chưa completed -> completed
+    const order = await Order.findOneAndUpdate(
+      { _id: orderId, status: { $ne: 'completed' } },
+      { $set: { status: 'completed', transactionId } },
+      { new: true }
+    );
 
-    // Cập nhật Order
-    order.status = 'completed';
-    order.transactionId = transactionId;
-    await order.save();
+    if (!order) {
+      const existingOrder = await Order.findById(orderId);
+      if (!existingOrder) throw new Error('Order not found');
+      return existingOrder; // Đã được xử lý bởi request đồng thời khác -> trả về idempotent
+    }
 
     // Sinh Enrollment nếu chưa có
     const existingEnrollment = await Enrollment.findOne({
@@ -186,13 +276,20 @@ export class OrderService {
     });
 
     if (!existingEnrollment) {
-      await Enrollment.create({
-        userId: order.userId,
-        courseId: order.courseId,
-        price: order.amount,
-        status: 'active',
-        paymentId: transactionId,
-      });
+      try {
+        await Enrollment.create({
+          userId: order.userId,
+          courseId: order.courseId,
+          price: order.amount,
+          status: 'active',
+          paymentId: transactionId,
+        });
+      } catch (err: any) {
+        if (err?.code === 11000) {
+          return order;
+        }
+        throw err;
+      }
 
       // Tăng số lượng học viên
       const course = await Course.findByIdAndUpdate(
@@ -275,10 +372,11 @@ export class OrderService {
       };
     }
 
-    const autoApprove = process.env.VIETQR_AUTO_APPROVE !== 'false';
+    const isNonProd = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
+    const autoApprove = isNonProd && process.env.VIETQR_AUTO_APPROVE === 'true';
 
     if (autoApprove) {
-      const completedOrder = await this.completeOrder(order.id, `vqr_confirm_${Date.now()}`);
+      const completedOrder = await this.completeOrder(order.id, `vqr_confirm_${order.id}_${Date.now()}`);
       return {
         success: true,
         isEnrolled: true,

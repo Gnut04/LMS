@@ -25,7 +25,7 @@ export class CourseService {
 
     const filter: any = { status: 'published' }; // only show published courses to public
 
-    if (q && q.trim()) {
+    if (typeof q === 'string' && q.trim()) {
       const vRegex = buildVietnameseRegex(q);
       filter.$or = [
         { title: { $regex: vRegex } },

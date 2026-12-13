@@ -57,14 +57,4 @@ mongoose.connection.on('error', (error: Error) => {
   logger.error('MongoDB error:', { message: error.message });
 });
 
-// ─── Graceful Shutdown ────────────────────────────────────────────────────────
-
-const gracefulShutdown = async (signal: string): Promise<void> => {
-  logger.info(`${signal} received — closing MongoDB connection...`);
-  await mongoose.connection.close();
-  logger.info('MongoDB connection closed gracefully');
-  process.exit(0);
-};
-
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+// Graceful shutdown is coordinated in server.ts so HTTP connections drain before DB close.

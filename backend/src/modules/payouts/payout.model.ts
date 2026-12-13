@@ -26,6 +26,7 @@ export interface IPayout extends Document {
   bankInfo: IBankInfo;
   status: PayoutStatus;
   adminNote?: string;           // Mã giao dịch ngân hàng hoặc lý do từ chối
+  idempotencyKey?: string;      // Khóa chống tạo trùng yêu cầu rút tiền khi retry
   processedBy?: Types.ObjectId;
   processedAt?: Date;
   createdAt: Date;
@@ -57,6 +58,7 @@ const PayoutSchema = new Schema<IPayout>(
       index: true,
     },
     adminNote: { type: String, trim: true },
+    idempotencyKey: { type: String, trim: true },
     processedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     processedAt: { type: Date },
   },
@@ -68,5 +70,6 @@ const PayoutSchema = new Schema<IPayout>(
 );
 
 PayoutSchema.index({ instructorId: 1, createdAt: -1 });
+PayoutSchema.index({ instructorId: 1, idempotencyKey: 1 }, { unique: true, sparse: true });
 
 export const Payout = model<IPayout>('Payout', PayoutSchema);

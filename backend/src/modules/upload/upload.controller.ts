@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { uploadBufferToR2, getObjectFromR2 } from '../../utils/s3';
+import { validateUploadedFile } from '../../utils/fileSignature';
 import {
   sanitizeStorageFileKey,
   isProtectedVideoResource,
@@ -41,6 +42,18 @@ export class UploadController {
 
       const rawFolder = (req.body.folder as string) || 'media';
       const safeFolder = rawFolder.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
+
+      const validation = validateUploadedFile({
+        buffer: file.buffer,
+        originalname: file.originalname,
+        mimetype: file.mimetype,
+        folder: safeFolder,
+      });
+      if (!validation.ok) {
+        res.status(validation.status).json({ success: false, error: validation.error });
+        return;
+      }
+
       const result = await uploadBufferToR2(
         file.buffer,
         file.originalname,

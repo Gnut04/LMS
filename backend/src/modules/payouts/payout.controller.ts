@@ -25,7 +25,12 @@ export class PayoutController {
   static async requestPayout(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const instructorId = req.user!.userId;
-      const payout = await PayoutService.requestPayout(instructorId, req.body);
+      const idempotencyKey =
+        (req.headers['x-idempotency-key'] as string | undefined) || req.body?.idempotencyKey;
+      const payout = await PayoutService.requestPayout(instructorId, {
+        ...req.body,
+        idempotencyKey,
+      });
       res.status(201).json({
         success: true,
         message: 'Tạo yêu cầu rút tiền thành công. Ban Quản trị sẽ xử lý trong vòng 24-48 giờ.',

@@ -101,8 +101,9 @@ export class AuthService {
       lastName = names.slice(1).join(' ') || '';
     }
 
-    // Sinh mã OTP 6 chữ số
+    // Sinh mã OTP 6 chữ số và lưu bản băm HMAC-SHA256
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpHash = AuthService.hashOtp(otp);
     const otpExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 phút
 
     const user = await User.create({
@@ -112,8 +113,9 @@ export class AuthService {
       instructorStatus,
       status: 'active',
       emailVerified: false,
-      emailVerificationToken: otp,
+      emailVerificationToken: otpHash,
       emailVerificationExpires: otpExpires,
+      otpAttempts: 0,
       profile: {
         firstName: firstName || 'Người dùng',
         lastName: lastName || 'LMS',
@@ -131,96 +133,146 @@ export class AuthService {
 
     return {
       user,
-      otp, // Dành cho logging/testing nếu cần
       pendingInstructor: instructorStatus === 'pending', // Flag để frontend hiển thị thông báo
     };
   }
 
+  private static hashOtp(otp: string): string {
+    const secret =
+      process.env.OTP_HASH_SECRET ||
+      (process.env.NODE_ENV !== 'production' ? process.env.JWT_ACCESS_SECRET : '');
+    if (!secret) {
+      throw new Error('OTP_HASH_SECRET is required in production');
+    }
+    return crypto.createHmac('sha256', secret).update(String(otp).trim()).digest('hex');
+  }
+
+  private static timingSafeEqualHex(a: string, b: string): boolean {
+    if (!a || !b || a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Xác thực tài khoản bằng mã OTP
+   * Xác thực tài khoản bằng mã OTP (giới hạn 5 lần thử, chống brute-force & race condition)
    */
   static async verifyEmail(email: string, otp: string) {
-    const user = await User.findOne({ email }).select('+emailVerificationToken +emailVerificationExpires');
+    const user = await User.findOne({ email }).select(
+      '+emailVerificationToken +emailVerificationExpires +otpAttempts'
+    );
     if (!user) {
-      throw Errors.notFound('Không tìm thấy tài khoản với email này.');
+      throw Errors.badRequest('Mã OTP xác thực không chính xác hoặc đã hết hạn (15 phút).');
     }
 
     if (user.emailVerified) {
       return { success: true, message: 'Email đã được xác thực trước đó.' };
     }
 
-    if (
-      !user.emailVerificationToken ||
-      user.emailVerificationToken !== otp ||
-      !user.emailVerificationExpires ||
-      user.emailVerificationExpires < new Date()
-    ) {
+    const inputHash = AuthService.hashOtp(otp);
+    const isTokenValid =
+      Boolean(user.emailVerificationToken) &&
+      Boolean(user.emailVerificationExpires) &&
+      user.emailVerificationExpires! >= new Date() &&
+      AuthService.timingSafeEqualHex(user.emailVerificationToken!, inputHash);
+
+    if (!isTokenValid) {
+      const updated = await User.findOneAndUpdate(
+        { _id: user._id, emailVerificationToken: { $ne: null } },
+        { $inc: { otpAttempts: 1 } },
+        { new: true }
+      ).select('+otpAttempts');
+      if ((updated?.otpAttempts || 0) >= 5) {
+        await User.updateOne(
+          { _id: user._id },
+          { $set: { emailVerificationToken: null, emailVerificationExpires: null, otpAttempts: 0 } }
+        );
+      }
       throw Errors.badRequest('Mã OTP xác thực không chính xác hoặc đã hết hạn (15 phút).');
     }
 
-    user.emailVerified = true;
-    user.status = 'active';
-    user.emailVerificationToken = undefined;
-    user.emailVerificationExpires = undefined;
-    await user.save();
+    const consumed = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        emailVerificationToken: user.emailVerificationToken,
+        emailVerificationExpires: { $gte: new Date() },
+        otpAttempts: { $lt: 5 },
+      },
+      {
+        $set: {
+          emailVerified: true,
+          status: 'active',
+          emailVerificationToken: null,
+          emailVerificationExpires: null,
+          otpAttempts: 0,
+        },
+      },
+      { new: true }
+    );
+
+    if (!consumed) {
+      throw Errors.badRequest('Mã OTP xác thực không chính xác hoặc đã hết hạn (15 phút).');
+    }
 
     return { success: true, message: 'Xác thực email thành công! Bạn có thể đăng nhập ngay.' };
   }
 
   /**
-   * Gửi lại mã OTP xác thực email
+   * Gửi lại mã OTP xác thực email (response trung tính chống User Enumeration)
    */
   static async resendVerificationOtp(email: string) {
-    const user = await User.findOne({ email }).select('+emailVerificationToken +emailVerificationExpires');
-    if (!user) {
-      throw Errors.notFound('Không tìm thấy tài khoản với email này.');
-    }
+    const neutralResponse = {
+      success: true,
+      message: 'Nếu tài khoản tồn tại và chưa xác thực, mã OTP mới đã được gửi đến email của bạn.',
+    };
 
-    if (user.emailVerified) {
-      return { success: true, message: 'Tài khoản này đã được xác thực email trước đó.' };
+    const user = await User.findOne({ email }).select('+emailVerificationToken +emailVerificationExpires');
+    if (!user || user.emailVerified) {
+      return neutralResponse;
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    user.emailVerificationToken = otp;
+    user.emailVerificationToken = AuthService.hashOtp(otp);
     user.emailVerificationExpires = new Date(Date.now() + 15 * 60 * 1000);
+    user.otpAttempts = 0;
     await user.save();
 
     const displayName = user.fullName || email;
     await EmailService.sendVerificationEmail(email, otp, displayName);
 
-    return { success: true, message: 'Đã gửi lại mã xác thực OTP vào email của bạn.', otp };
+    return neutralResponse;
   }
 
   /**
-   * Yêu cầu khôi phục mật khẩu (Gửi mã OTP qua email)
+   * Yêu cầu khôi phục mật khẩu (response trung tính chống User Enumeration)
    */
   static async forgotPassword(email: string) {
-    const user = await User.findOne({ email }).select('+passwordResetToken +passwordResetExpires');
-    if (!user) {
-      throw Errors.notFound('Không tìm thấy tài khoản với email này.');
-    }
+    const neutralResponse = {
+      success: true,
+      message: 'Nếu tài khoản tồn tại, hướng dẫn khôi phục mật khẩu đã được gửi đến email của bạn.',
+    };
 
-    if (user.status === 'banned') {
-      throw Errors.forbidden('Tài khoản này đang bị khóa bởi Quản trị viên.');
+    const user = await User.findOne({ email }).select('+passwordResetToken +passwordResetExpires');
+    if (!user || user.status === 'banned') {
+      return neutralResponse;
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    user.passwordResetToken = otp;
+    user.passwordResetToken = AuthService.hashOtp(otp);
     user.passwordResetExpires = new Date(Date.now() + 15 * 60 * 1000);
+    user.otpAttempts = 0;
     await user.save();
 
     const displayName = user.fullName || email;
     await EmailService.sendPasswordResetEmail(email, otp, displayName);
 
-    return {
-      success: true,
-      message: 'Mã xác thực khôi phục mật khẩu đã được gửi đến email của bạn.',
-      otp,
-    };
+    return neutralResponse;
   }
 
   /**
-   * Đặt lại mật khẩu mới bằng mã OTP
+   * Đặt lại mật khẩu mới bằng mã OTP (giới hạn 5 lần thử, chống brute-force & race condition)
    */
   static async resetPassword(data: { email: string; otp: string; newPassword: string }) {
     const { email, otp, newPassword } = data;
@@ -229,27 +281,59 @@ export class AuthService {
       throw Errors.badRequest('Mật khẩu mới phải có ít nhất 6 ký tự.');
     }
 
-    const user = await User.findOne({ email }).select('+passwordHash +passwordResetToken +passwordResetExpires');
+    const user = await User.findOne({ email }).select(
+      '+passwordHash +passwordResetToken +passwordResetExpires +otpAttempts'
+    );
     if (!user) {
-      throw Errors.notFound('Không tìm thấy tài khoản với email này.');
+      throw Errors.badRequest('Mã OTP khôi phục mật khẩu không chính xác hoặc đã hết hạn.');
     }
 
-    if (
-      !user.passwordResetToken ||
-      user.passwordResetToken !== otp ||
-      !user.passwordResetExpires ||
-      user.passwordResetExpires < new Date()
-    ) {
+    const inputHash = AuthService.hashOtp(otp);
+    const isTokenValid =
+      Boolean(user.passwordResetToken) &&
+      Boolean(user.passwordResetExpires) &&
+      user.passwordResetExpires! >= new Date() &&
+      AuthService.timingSafeEqualHex(user.passwordResetToken!, inputHash);
+
+    if (!isTokenValid) {
+      const updated = await User.findOneAndUpdate(
+        { _id: user._id, passwordResetToken: { $ne: null } },
+        { $inc: { otpAttempts: 1 } },
+        { new: true }
+      ).select('+otpAttempts');
+      if ((updated?.otpAttempts || 0) >= 5) {
+        await User.updateOne(
+          { _id: user._id },
+          { $set: { passwordResetToken: null, passwordResetExpires: null, otpAttempts: 0 } }
+        );
+      }
       throw Errors.badRequest('Mã OTP khôi phục mật khẩu không chính xác hoặc đã hết hạn.');
     }
 
     const newHash = await hashPassword(newPassword);
-    user.passwordHash = newHash;
-    user.passwordResetToken = undefined;
-    user.passwordResetExpires = undefined;
-    user.loginAttempts = 0;
-    user.lockUntil = undefined;
-    await user.save();
+    const consumed = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        passwordResetToken: user.passwordResetToken,
+        passwordResetExpires: { $gte: new Date() },
+        otpAttempts: { $lt: 5 },
+      },
+      {
+        $set: {
+          passwordHash: newHash,
+          passwordResetToken: null,
+          passwordResetExpires: null,
+          otpAttempts: 0,
+          loginAttempts: 0,
+          lockUntil: null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!consumed) {
+      throw Errors.badRequest('Mã OTP khôi phục mật khẩu không chính xác hoặc đã hết hạn.');
+    }
 
     // Thu hồi tất cả các phiên đăng nhập hiện có sau khi đặt lại mật khẩu
     await AuthService.revokeAllUserSessions(user._id.toString(), 'password_reset');

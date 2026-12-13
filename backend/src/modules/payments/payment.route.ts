@@ -3,13 +3,33 @@ import { OrderService } from '../orders/order.service';
 
 const router = Router();
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Chặn tuyệt đối các endpoint mock nếu đang chạy ở môi trường production
+router.use((_req: Request, res: Response, next: NextFunction) => {
+  if (process.env.NODE_ENV === 'production') {
+    res.status(404).json({ success: false, error: 'Not found' });
+    return;
+  }
+  next();
+});
+
 /**
  * Mock endpoint: Simulate the payment gateway redirect page.
  * In a real app, this would be hosted by VNPay/Stripe.
  */
 router.get('/mock/pay', (req: Request, res: Response) => {
-  const { orderId, amount } = req.query;
-  
+  const safeOrderId = escapeHtml(req.query.orderId);
+  const safeAmount = escapeHtml(req.query.amount);
+  const encodedOrderId = encodeURIComponent(String(req.query.orderId ?? ''));
+
   // A simple HTML page simulating the bank
   const html = `
     <html>
@@ -23,11 +43,11 @@ router.get('/mock/pay', (req: Request, res: Response) => {
       </head>
       <body>
         <h1>Mock Payment Gateway</h1>
-        <p>Order ID: <strong>${orderId}</strong></p>
-        <p>Amount: <strong>${amount} VND</strong></p>
+        <p>Order ID: <strong>${safeOrderId}</strong></p>
+        <p>Amount: <strong>${safeAmount} VND</strong></p>
         <br/>
-        <a href="/api/v1/payments/mock/callback?orderId=${orderId}&status=success&transId=MOCK_${Date.now()}" class="btn">Thanh toán Thành công</a>
-        <a href="/api/v1/payments/mock/callback?orderId=${orderId}&status=failed" class="btn btn-danger">Hủy / Thất bại</a>
+        <a href="/api/v1/payments/mock/callback?orderId=${encodedOrderId}&status=success&transId=MOCK_${Date.now()}" class="btn">Thanh toán Thành công</a>
+        <a href="/api/v1/payments/mock/callback?orderId=${encodedOrderId}&status=failed" class="btn btn-danger">Hủy / Thất bại</a>
       </body>
     </html>
   `;

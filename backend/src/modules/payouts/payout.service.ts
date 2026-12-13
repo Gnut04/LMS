@@ -5,10 +5,12 @@
  */
 
 import { Payout, IBankInfo } from './payout.model';
+import { InstructorWallet } from './instructorWallet.model';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { User } from '../users/user.model';
 import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
 
 export class PayoutService {
   /**
@@ -87,46 +89,95 @@ export class PayoutService {
   }
 
   /**
-   * Giảng viên tạo yêu cầu rút tiền
+   * Giảng viên tạo yêu cầu rút tiền (Atomic Reservation chống Race Condition / Double-Spend)
    */
   static async requestPayout(
     instructorId: string,
-    data: { amount: number; bankInfo: IBankInfo }
+    data: { amount: number; bankInfo: IBankInfo; idempotencyKey?: string }
   ) {
-    const { amount, bankInfo } = data;
+    const { amount, bankInfo, idempotencyKey } = data;
+    const normalizedKey = typeof idempotencyKey === 'string' && idempotencyKey.trim() ? idempotencyKey.trim() : undefined;
 
-    if (!amount || amount < 200000) {
-      throw new Error('Hạn mức rút tiền tối thiểu là 200,000 VND.');
+    if (!amount || !Number.isFinite(amount) || amount < 200000) {
+      throw Errors.badRequest('Hạn mức rút tiền tối thiểu là 200,000 VND.');
     }
 
     if (!bankInfo || !bankInfo.bankName || !bankInfo.accountNumber || !bankInfo.accountHolderName) {
-      throw new Error('Vui lòng điền đầy đủ thông tin tài khoản ngân hàng thụ hưởng.');
+      throw Errors.badRequest('Vui lòng điền đầy đủ thông tin tài khoản ngân hàng thụ hưởng.');
     }
 
-    // Kiểm tra số dư khả dụng thực tế
+    if (normalizedKey) {
+      const existingByKey = await Payout.findOne({ instructorId, idempotencyKey: normalizedKey });
+      if (existingByKey) {
+        if (existingByKey.amount !== amount) {
+          throw Errors.conflict('Idempotency key đã được sử dụng cho yêu cầu rút tiền khác.');
+        }
+        return existingByKey;
+      }
+    }
+
+    // Tính tổng thu nhập và số tiền đã chi trả thực tế
     const analytics = await this.getInstructorRevenueAnalytics(instructorId);
 
-    if (amount > analytics.availableBalance) {
-      throw new Error(
+    // Đảm bảo InstructorWallet tồn tại (khởi tạo reservedBalance từ các payout pending/approved hiện hữu nếu có)
+    await InstructorWallet.findOneAndUpdate(
+      { instructorId },
+      { $setOnInsert: { instructorId, reservedBalance: analytics.totalPendingPayout } },
+      { upsert: true, new: true }
+    );
+
+    // Giữ chỗ nguyên tử (Atomic Reservation): chỉ thành công khi tổng đã chi + đang giữ chỗ + amount <= tổng thu nhập
+    const maxAllowedReserved = analytics.totalInstructorEarned - analytics.totalPaidOut - amount;
+    if (maxAllowedReserved < 0) {
+      throw Errors.badRequest(
         `Số dư khả dụng hiện tại (${analytics.availableBalance.toLocaleString('vi-VN')} đ) không đủ để rút ${amount.toLocaleString('vi-VN')} đ.`
       );
     }
 
-    // Tạo bản ghi Payout
-    const payout = await Payout.create({
-      instructorId,
-      amount,
-      platformFeeRate: 0.2,
-      instructorShareRate: 0.8,
-      netAmount: amount, // Số tiền giảng viên yêu cầu rút từ số dư 80% của họ
-      bankInfo: {
-        bankName: bankInfo.bankName.trim(),
-        accountNumber: bankInfo.accountNumber.trim(),
-        accountHolderName: bankInfo.accountHolderName.trim().toUpperCase(),
-        branch: bankInfo.branch?.trim() || undefined,
+    const reservedWallet = await InstructorWallet.findOneAndUpdate(
+      {
+        instructorId,
+        reservedBalance: { $lte: maxAllowedReserved },
       },
-      status: 'pending',
-    });
+      {
+        $inc: { reservedBalance: amount },
+      },
+      { new: true }
+    );
+
+    if (!reservedWallet) {
+      throw Errors.badRequest('Số dư khả dụng không đủ hoặc đang có yêu cầu rút tiền khác được xử lý.');
+    }
+
+    let payout;
+    try {
+      payout = await Payout.create({
+        instructorId,
+        amount,
+        platformFeeRate: 0.2,
+        instructorShareRate: 0.8,
+        netAmount: amount,
+        bankInfo: {
+          bankName: bankInfo.bankName.trim(),
+          accountNumber: bankInfo.accountNumber.trim(),
+          accountHolderName: bankInfo.accountHolderName.trim().toUpperCase(),
+          branch: bankInfo.branch?.trim() || undefined,
+        },
+        idempotencyKey: normalizedKey,
+        status: 'pending',
+      });
+    } catch (err: any) {
+      // Rollback reservation nếu tạo Payout thất bại
+      await InstructorWallet.updateOne(
+        { instructorId, reservedBalance: { $gte: amount } },
+        { $inc: { reservedBalance: -amount } }
+      );
+      if (err?.code === 11000 && normalizedKey) {
+        const concurrentExisting = await Payout.findOne({ instructorId, idempotencyKey: normalizedKey });
+        if (concurrentExisting) return concurrentExisting;
+      }
+      throw err;
+    }
 
     // Thông báo cho toàn bộ Admin có yêu cầu rút tiền mới
     await NotificationService.notifyAdmins(
@@ -158,7 +209,7 @@ export class PayoutService {
   }
 
   /**
-   * Admin: Phê duyệt chuyển khoản hoặc Từ chối yêu cầu rút tiền
+   * Admin: Phê duyệt chuyển khoản hoặc Từ chối yêu cầu rút tiền (Atomic state transition)
    */
   static async adminProcessPayout(
     payoutId: string,
@@ -168,22 +219,35 @@ export class PayoutService {
     const { status, adminNote } = data;
 
     if (!['completed', 'rejected'].includes(status)) {
-      throw new Error('Trạng thái xử lý không hợp lệ. Chỉ chấp nhận completed hoặc rejected.');
+      throw Errors.badRequest('Trạng thái xử lý không hợp lệ. Chỉ chấp nhận completed hoặc rejected.');
     }
 
-    const payout = await Payout.findById(payoutId);
-    if (!payout) throw new Error('Không tìm thấy yêu cầu rút tiền.');
+    const payout = await Payout.findOneAndUpdate(
+      { _id: payoutId, status: { $in: ['pending', 'approved'] } },
+      {
+        $set: {
+          status,
+          adminNote: adminNote?.trim() || undefined,
+          processedBy: adminId as any,
+          processedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
 
-    if (payout.status === 'completed') {
-      throw new Error('Yêu cầu rút tiền này đã được thanh toán thành công trước đó.');
+    if (!payout) {
+      const existing = await Payout.findById(payoutId).lean();
+      if (!existing) {
+        throw Errors.notFound('Không tìm thấy yêu cầu rút tiền.');
+      }
+      throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
     }
 
-    payout.status = status;
-    payout.adminNote = adminNote?.trim() || undefined;
-    payout.processedBy = adminId as any;
-    payout.processedAt = new Date();
-
-    await payout.save();
+    // Giải phóng reservation đúng một lần khi chuyển từ pending/approved sang completed hoặc rejected
+    await InstructorWallet.updateOne(
+      { instructorId: payout.instructorId, reservedBalance: { $gte: payout.amount } },
+      { $inc: { reservedBalance: -payout.amount } }
+    );
 
     // Gửi thông báo kết quả chi trả cho Giảng viên
     if (status === 'completed') {

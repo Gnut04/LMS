@@ -8,7 +8,9 @@ import { Lesson } from '../lessons/lesson.model';
 import { Course } from '../courses/course.model';
 import { User } from '../users/user.model';
 import { EnrollmentService } from '../enrollments/enrollment.service';
+import { Enrollment } from '../enrollments/enrollment.model';
 import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
 
 export class QuizService {
   /**
@@ -18,13 +20,41 @@ export class QuizService {
    */
   static async getQuizByLessonId(
     lessonId: string,
-    hideAnswers: boolean = true
+    hideAnswers: boolean = true,
+    requester?: { userId: string; role: string }
   ): Promise<any> {
+    const lesson = await Lesson.findById(lessonId);
+    if (!lesson) throw Errors.notFound('Không tìm thấy bài học');
+
+    const course = await Course.findById(lesson.courseId);
+    if (!course) throw Errors.notFound('Không tìm thấy khóa học');
+
+    let effectiveHideAnswers = hideAnswers;
+
+    if (requester) {
+      const isAdmin = requester.role === 'admin' || requester.role === 'super_admin';
+      const isCourseOwner = course.instructorId.toString() === requester.userId;
+
+      if (!isAdmin && !isCourseOwner) {
+        const enrollment = await Enrollment.findOne({
+          userId: requester.userId,
+          courseId: course._id,
+          status: { $in: ['active', 'completed'] },
+        }).lean();
+
+        if (!enrollment && !lesson.isPreview) {
+          throw Errors.forbidden('Bạn cần đăng ký khóa học để truy cập bài kiểm tra này');
+        }
+        // Học viên hoặc giảng viên khác tuyệt đối không được xem đáp án
+        effectiveHideAnswers = true;
+      } else {
+        effectiveHideAnswers = false;
+      }
+    }
+
     let quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
 
     if (!quiz) {
-      const lesson = await Lesson.findById(lessonId);
-      if (!lesson) throw new Error('Không tìm thấy bài học');
 
       // Tạo bộ câu hỏi mẫu kiểm tra kiến thức cuối khóa
       const defaultQuestions: IQuizQuestion[] = [
@@ -86,7 +116,7 @@ export class QuizService {
 
     const quizObj: any = quiz.toObject();
 
-    if (hideAnswers) {
+    if (effectiveHideAnswers) {
       // Ẩn correctOption và explanation để học viên không xem trước đáp án
       quizObj.questions = quizObj.questions.map((q: any) => ({
         _id: q._id,
@@ -109,17 +139,18 @@ export class QuizService {
       description?: string;
       passingScore?: number;
       questions: IQuizQuestion[];
-    }
+    },
+    userRole?: string
   ): Promise<IQuiz> {
     const lesson = await Lesson.findById(lessonId);
-    if (!lesson) throw new Error('Không tìm thấy bài học');
+    if (!lesson) throw Errors.notFound('Không tìm thấy bài học');
 
     const course = await Course.findById(lesson.courseId);
-    if (!course) throw new Error('Không tìm thấy khóa học');
+    if (!course) throw Errors.notFound('Không tìm thấy khóa học');
 
-    // Kiểm tra quyền tác giả hoặc Admin
-    if (course.instructorId.toString() !== userId && !(course as any).isAdmin) {
-      // Cho phép nếu là tác giả
+    const isAdmin = userRole === 'admin' || userRole === 'super_admin';
+    if (!isAdmin && course.instructorId.toString() !== userId) {
+      throw Errors.forbidden('Bạn không có quyền chỉnh sửa bài kiểm tra của khóa học này');
     }
 
     let quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });

@@ -64,6 +64,14 @@ export const errorHandler = (
     return;
   }
 
+  if ((error as any).type === 'entity.too.large' || (error as any).status === 413) {
+    res.status(413).json({
+      success: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Dữ liệu gửi lên vượt quá giới hạn cho phép.' },
+    });
+    return;
+  }
+
   // ─── Case 3: Mongoose errors ───────────────────────────────────────────────
   if (error.name === 'CastError') {
     res.status(400).json({

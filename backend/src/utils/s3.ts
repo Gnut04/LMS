@@ -4,6 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { sanitizeStorageFileKey } from './mediaToken';
 
 const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID?.replace(/"/g, '').trim() || '';
@@ -40,8 +41,9 @@ export const uploadBufferToR2 = async (
   folder = 'uploads'
 ) => {
   const timestamp = Date.now();
-  const sanitizedName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
-  const fileKey = `${folder}/${timestamp}-${sanitizedName}`;
+  const safeExt = path.extname(fileName || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+  const randomId = crypto.randomUUID();
+  const fileKey = `${folder}/${timestamp}-${randomId}${safeExt}`;
 
   try {
     // 1. Cố gắng tải lên Cloudflare R2
@@ -55,12 +57,16 @@ export const uploadBufferToR2 = async (
         })
       );
     } else {
-      throw new Error('R2 credentials not configured, falling back to local');
+      throw new Error('R2 credentials not configured');
     }
   } catch (err: any) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`Cloud storage upload failed in production: ${err.message}`);
+    }
+
     console.warn(`[Storage] Cloudflare R2 upload warning (${err.message}). Saving to local disk fallback...`);
     
-    // 2. Fallback: Lưu vào ổ đĩa cục bộ uploads/
+    // 2. Fallback (chỉ cho phép ở Development/Test): Lưu vào ổ đĩa cục bộ uploads/
     const localDir = path.join(process.cwd(), 'uploads', folder);
     if (!fs.existsSync(localDir)) {
       fs.mkdirSync(localDir, { recursive: true });

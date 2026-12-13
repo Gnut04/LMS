@@ -18,19 +18,48 @@
  * → Tests import app.ts directly
  */
 
-import app from './app';
-import { connectDatabase } from './config/database';
+import http from 'http';
+import app, { setServerShuttingDown } from './app';
+import { connectDatabase, disconnectDatabase } from './config/database';
 import { env } from './config/env';
 import { logger } from './utils/logger';
 
+let activeServer: http.Server | null = null;
+let isShuttingDown = false;
+
+const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  setServerShuttingDown(true);
+  logger.info(`🛑 ${signal} received — draining HTTP connections before shutdown...`);
+
+  const forceTimer = setTimeout(() => {
+    logger.error('⏱️ Graceful shutdown timed out — forcing exit');
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref();
+
+  try {
+    if (activeServer) {
+      await new Promise<void>((resolve, reject) => {
+        activeServer!.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+    await disconnectDatabase();
+    clearTimeout(forceTimer);
+    logger.info('✅ Graceful shutdown complete');
+    process.exit(exitCode);
+  } catch (err) {
+    logger.error('❌ Error during graceful shutdown:', err);
+    process.exit(1);
+  }
+};
+
 const startServer = async (): Promise<void> => {
   try {
-    // Step 1: Connect to database BEFORE accepting requests
-    // If DB is unavailable → app should NOT start
     logger.info('🔌 Connecting to MongoDB...');
     await connectDatabase();
 
-    // Step 2: Start HTTP server
     const server = app.listen(env.PORT, () => {
       logger.info('');
       logger.info('🚀 LMS Backend started successfully');
@@ -41,7 +70,8 @@ const startServer = async (): Promise<void> => {
       logger.info('');
     });
 
-    // Step 3: Handle server-level errors
+    activeServer = server;
+
     server.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') {
         logger.error(`❌ Port ${env.PORT} is already in use`);
@@ -50,27 +80,26 @@ const startServer = async (): Promise<void> => {
       }
       process.exit(1);
     });
-
   } catch (error) {
     logger.error('❌ Failed to start server:', error);
     process.exit(1);
   }
 };
 
-// ─── Process-level Error Handlers ────────────────────────────────────────────
+process.on('SIGINT', () => void shutdown('SIGINT', 0));
+process.on('SIGTERM', () => void shutdown('SIGTERM', 0));
 
 process.on('uncaughtException', (error: Error) => {
   logger.error('💥 Uncaught Exception — shutting down', {
     message: error.message,
     stack: error.stack,
   });
-  process.exit(1);
+  void shutdown('uncaughtException', 1);
 });
 
 process.on('unhandledRejection', (reason: unknown) => {
   logger.error('💥 Unhandled Promise Rejection — shutting down', { reason });
-  process.exit(1);
+  void shutdown('unhandledRejection', 1);
 });
 
-// ─── Start ────────────────────────────────────────────────────────────────────
 startServer();

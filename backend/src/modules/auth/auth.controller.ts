@@ -27,7 +27,7 @@ export class AuthController {
    */
   static async register(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { user, otp, pendingInstructor } = await AuthService.register(req.body);
+      const { user, pendingInstructor } = await AuthService.register(req.body);
       res.status(201).json({
         success: true,
         message: pendingInstructor
@@ -41,7 +41,6 @@ export class AuthController {
         },
         instructorStatus: user.instructorStatus || 'none',
         pendingInstructor: user.instructorStatus === 'pending',
-        otp, // Có trong dev mode
       });
     } catch (error) {
       next(error);

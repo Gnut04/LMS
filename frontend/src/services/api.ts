@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/auth.store';
+import { useToastStore } from '../store/toast.store';
 
 // We rely on Vite's proxy for development, so the base URL is simply /api/v1
 const apiClient = axios.create({
@@ -49,7 +50,9 @@ apiClient.interceptors.response.use(
       !originalRequest?.url?.includes('auth/login')
     ) {
       useAuthStore.getState().logout();
-      alert(errorMsg || 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+      useToastStore
+        .getState()
+        .addToast(errorMsg || 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.', 'error');
       window.location.href = '/login';
       return Promise.reject(errData || error);
     }

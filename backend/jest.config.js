@@ -1,6 +1,5 @@
-import type { Config } from 'jest';
-
-const config: Config = {
+/** @type {import('jest').Config} */
+module.exports = {
   // Use ts-jest to transform TypeScript files
   preset: 'ts-jest',
 
@@ -12,16 +11,20 @@ const config: Config = {
 
   // Where to find tests
   testMatch: [
-    'src/**/__tests__/**/*.test.ts',
-    'tests/**/*.test.ts',
-    'tests/**/*.spec.ts',
+    '<rootDir>/src/**/__tests__/**/*.test.ts',
+    '<rootDir>/tests/**/*.test.ts',
+    '<rootDir>/tests/**/*.spec.ts',
   ],
 
   // TypeScript transformation
   transform: {
-    '^.+\\.ts$': ['ts-jest', {
-      tsconfig: 'tsconfig.json',
-    }],
+    '^.+\\.ts$': [
+      'ts-jest',
+      {
+        tsconfig: 'tsconfig.json',
+        compiler: require.resolve('typescript', { paths: [__dirname] }),
+      },
+    ],
   },
 
   // Path aliases (mirrors tsconfig paths)
@@ -34,8 +37,10 @@ const config: Config = {
     'src/**/*.ts',
     '!src/**/*.types.ts',
     '!src/**/*.interface.ts',
-    '!src/server.ts',       // Entry point - not unit testable
-    '!src/app.ts',          // App setup - tested via integration
+    '!src/server.ts', // Entry point - not unit testable
+    '!src/app.ts', // App setup - tested via integration
+    '!src/scripts/**', // Manual dev/seed scripts
+    '!src/utils/seed.ts', // CLI dev seed script (not runtime)
   ],
   coverageDirectory: 'coverage',
   coverageReporters: ['text', 'lcov', 'html'],
@@ -58,5 +63,3 @@ const config: Config = {
   // Verbose output
   verbose: true,
 };
-
-export default config;

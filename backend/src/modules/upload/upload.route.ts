@@ -9,7 +9,8 @@ const router = Router();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB
+    fileSize: 100 * 1024 * 1024, // 100MB max ceiling; stricter per-category limits enforced in UploadController
+    files: 1,
   },
 });
 

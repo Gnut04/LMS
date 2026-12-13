@@ -7,11 +7,21 @@
 
 import crypto from 'crypto';
 import path from 'path';
+import { env } from '../config/env';
 
-const MEDIA_SECRET =
-  process.env.MEDIA_STREAM_SECRET ||
-  process.env.JWT_ACCESS_SECRET ||
-  'lms_media_stream_secret_fallback_key_2026';
+function getMediaSecret(): string {
+  const configured = env.MEDIA_STREAM_SECRET || process.env.MEDIA_STREAM_SECRET;
+  if (configured && configured.length >= 32) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('MEDIA_STREAM_SECRET is required and must be at least 32 characters in production');
+  }
+  // Dev/Test ephemeral derivation (never hardcoded fallback string, never used in production)
+  return crypto.createHash('sha256').update(`dev_media:${env.JWT_ACCESS_SECRET}`).digest('hex');
+}
+
+const MEDIA_SECRET = getMediaSecret();
 
 export const MEDIA_TOKEN_TTL_SECONDS = 15 * 60; // 15 phút
 
