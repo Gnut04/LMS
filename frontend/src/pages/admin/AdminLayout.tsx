@@ -23,7 +23,7 @@ import {
 
 export function AdminLayout() {
   const navigate = useNavigate();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
 
   const isAdmin = user?.role === 'admin' || (user?.role as string) === 'super_admin';
 
@@ -31,7 +31,7 @@ export function AdminLayout() {
   const { data: statsData } = useQuery({
     queryKey: ['admin-stats'],
     queryFn: () => adminService.getStats(),
-    enabled: !!isAuthenticated && isAdmin,
+    enabled: !!isAuthenticated && !!accessToken && isAdmin,
     refetchInterval: 12000,
   });
 
@@ -39,7 +39,7 @@ export function AdminLayout() {
   const { data: instructorReqData } = useQuery({
     queryKey: ['admin-instructor-requests', 'pending', 1],
     queryFn: () => adminService.getInstructorRequests({ status: 'pending', limit: 1 }),
-    enabled: !!isAuthenticated && isAdmin,
+    enabled: !!isAuthenticated && !!accessToken && isAdmin,
     refetchInterval: 30000,
   });
 
@@ -47,14 +47,15 @@ export function AdminLayout() {
   const pendingInstructorCount = (instructorReqData as any)?.data?.pagination?.total || 0;
 
   useEffect(() => {
+    if (isAuthInitializing) return;
     if (!isAuthenticated) {
       navigate('/login');
     } else if (!isAdmin) {
       navigate('/');
     }
-  }, [isAuthenticated, isAdmin, navigate]);
+  }, [isAuthInitializing, isAuthenticated, isAdmin, navigate]);
 
-  if (!isAuthenticated || !isAdmin) {
+  if (isAuthInitializing || !isAuthenticated || !accessToken || !isAdmin) {
     return null;
   }
 

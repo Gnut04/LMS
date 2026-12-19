@@ -45,10 +45,13 @@ export class EmailService {
    */
   static async sendVerificationEmail(to: string, otp: string, fullName: string): Promise<boolean> {
     try {
-      console.log(`\n======================================================`);
-      console.log(`📧 [MÃ XÁC THỰC EMAIL (OTP)] -> Gửi đến: ${to}`);
-      console.log(`🔑 MÃ OTP 6 SỐ: [ ${otp} ] (Hiệu lực trong 15 phút)`);
-      console.log(`======================================================\n`);
+      const user = (process.env.SMTP_USER || '').trim();
+      const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
+      const isDevFallback = process.env.NODE_ENV === 'development' && !(user && pass);
+
+      if (isDevFallback) {
+        console.log(`[DEV-MAIL-FALLBACK] Verification OTP for ${to}: ${otp} (TTL 15m)`);
+      }
 
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
@@ -76,15 +79,12 @@ export class EmailService {
         </div>
       `;
 
-      const user = (process.env.SMTP_USER || '').trim();
-      const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
-
       if (user && pass) {
         const transporter = this.getTransporter();
         const info = await transporter.sendMail({
           from: `"LMS Platform" <${user}>`,
           to,
-          subject: `[LMS] Mã xác thực đăng ký tài khoản: ${otp}`,
+          subject: '[LMS] Mã xác thực đăng ký tài khoản',
           html: htmlContent,
         });
         logger.info(`[EmailService] Đã gửi email xác thực thành công tới: ${to} (MessageID: ${info.messageId})`);
@@ -92,8 +92,9 @@ export class EmailService {
 
       return true;
     } catch (error) {
-      logger.error('[EmailService] Lỗi khi gửi email xác thực:', error);
-      console.error('Chi tiết lỗi gửi mail:', error);
+      logger.error('[EmailService] Lỗi khi gửi email xác thực', {
+        message: error instanceof Error ? error.message : 'Unknown mail error',
+      });
       return false;
     }
   }
@@ -103,10 +104,13 @@ export class EmailService {
    */
   static async sendPasswordResetEmail(to: string, otp: string, fullName: string): Promise<boolean> {
     try {
-      console.log(`\n======================================================`);
-      console.log(`🔐 [MÃ KHÔI PHỤC MẬT KHẨU (OTP)] -> Gửi đến: ${to}`);
-      console.log(`🔑 MÃ OTP 6 SỐ: [ ${otp} ] (Hiệu lực trong 15 phút)`);
-      console.log(`======================================================\n`);
+      const user = (process.env.SMTP_USER || '').trim();
+      const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
+      const isDevFallback = process.env.NODE_ENV === 'development' && !(user && pass);
+
+      if (isDevFallback) {
+        console.log(`[DEV-MAIL-FALLBACK] Password reset OTP for ${to}: ${otp} (TTL 15m)`);
+      }
 
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
@@ -134,15 +138,12 @@ export class EmailService {
         </div>
       `;
 
-      const user = (process.env.SMTP_USER || '').trim();
-      const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
-
       if (user && pass) {
         const transporter = this.getTransporter();
         const info = await transporter.sendMail({
           from: `"LMS Security" <${user}>`,
           to,
-          subject: `[LMS] Mã OTP khôi phục mật khẩu: ${otp}`,
+          subject: '[LMS] Yêu cầu khôi phục mật khẩu tài khoản',
           html: htmlContent,
         });
         logger.info(`[EmailService] Đã gửi email khôi phục mật khẩu thành công tới: ${to} (MessageID: ${info.messageId})`);
@@ -150,8 +151,9 @@ export class EmailService {
 
       return true;
     } catch (error) {
-      logger.error('[EmailService] Lỗi khi gửi email khôi phục mật khẩu:', error);
-      console.error('Chi tiết lỗi gửi mail:', error);
+      logger.error('[EmailService] Lỗi khi gửi email khôi phục mật khẩu', {
+        message: error instanceof Error ? error.message : 'Unknown mail error',
+      });
       return false;
     }
   }
@@ -160,12 +162,7 @@ export class EmailService {
    * Gửi email thông báo đăng ký Giảng viên đang chờ Admin xét duyệt
    */
   static async sendInstructorPendingEmail(to: string, fullName: string): Promise<boolean> {
-
     try {
-      console.log(`\n======================================================`);
-      console.log(`👨‍🏫 [ĐĂNG KÝ GIẢNG VIÊN] -> Gửi thông báo chờ duyệt đến: ${to}`);
-      console.log(`======================================================\n`);
-
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
           <div style="text-align: center; margin-bottom: 24px;">
@@ -208,7 +205,9 @@ export class EmailService {
 
       return true;
     } catch (error) {
-      logger.error('[EmailService] Lỗi khi gửi email thông báo đăng ký giảng viên:', error);
+      logger.error('[EmailService] Lỗi khi gửi email thông báo đăng ký giảng viên', {
+        message: error instanceof Error ? error.message : 'Unknown mail error',
+      });
       return false;
     }
   }
@@ -223,10 +222,6 @@ export class EmailService {
     reason?: string,
   ): Promise<boolean> {
     try {
-      console.log(`\n======================================================`);
-      console.log(`✅ [KẾT QUẢ XÉT DUYỆT GIẢNG VIÊN] -> ${approved ? 'DUYỆT' : 'TỪ CHỐI'} -> ${to}`);
-      console.log(`======================================================\n`);
-
       const htmlContent = approved
         ? `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
@@ -289,7 +284,9 @@ export class EmailService {
 
       return true;
     } catch (error) {
-      logger.error('[EmailService] Lỗi khi gửi email kết quả xét duyệt giảng viên:', error);
+      logger.error('[EmailService] Lỗi khi gửi email kết quả xét duyệt giảng viên', {
+        message: error instanceof Error ? error.message : 'Unknown mail error',
+      });
       return false;
     }
   }

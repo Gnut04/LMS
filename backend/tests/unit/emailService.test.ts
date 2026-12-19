@@ -51,6 +51,34 @@ describe('Unit: EmailService', () => {
     ).resolves.toBe(true);
 
     expect(sendMailMock).toHaveBeenCalledTimes(5);
+
+    // Subject lines must NEVER leak 6-digit OTPs (only HTML body carries the OTP)
+    const verifyMailArgs = sendMailMock.mock.calls[0][0];
+    expect(verifyMailArgs.subject).not.toContain('123456');
+    expect(verifyMailArgs.html).toContain('123456');
+
+    const resetMailArgs = sendMailMock.mock.calls[1][0];
+    expect(resetMailArgs.subject).not.toContain('654321');
+    expect(resetMailArgs.html).toContain('654321');
+  });
+
+  it('should never log plaintext OTP to console.log in production or test environments', async () => {
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+
+    for (const envName of ['production', 'test']) {
+      process.env.NODE_ENV = envName;
+      (EmailService as any).transporter = null;
+
+      await EmailService.sendVerificationEmail('sec@test.com', '839201', 'Sec User');
+      await EmailService.sendPasswordResetEmail('sec@test.com', '472910', 'Sec User');
+    }
+
+    const loggedOutput = consoleLogSpy.mock.calls.flat().join(' ');
+    expect(loggedOutput).not.toContain('839201');
+    expect(loggedOutput).not.toContain('472910');
+    expect(consoleLogSpy).not.toHaveBeenCalled();
   });
 
   it('should gracefully return true when SMTP credentials are not configured', async () => {

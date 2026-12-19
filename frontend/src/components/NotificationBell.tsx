@@ -69,17 +69,17 @@ function getNotificationIcon(type: NotificationType) {
 }
 
 export function NotificationBell() {
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, accessToken } = useAuthStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Đếm số lượng chưa đọc (Tự động cập nhật mỗi 4 giây)
+  // Đếm số lượng chưa đọc (Chỉ kích hoạt khi đã có accessToken trong RAM)
   const { data: unreadCount = 0 } = useQuery({
     queryKey: ['notifications-unread-count'],
     queryFn: () => notificationService.getUnreadCount(),
-    enabled: !!isAuthenticated,
+    enabled: !!isAuthenticated && !!accessToken,
     refetchInterval: 4000,
   });
 
@@ -87,7 +87,7 @@ export function NotificationBell() {
   const { data: notifications = [], isLoading } = useQuery({
     queryKey: ['notifications-list'],
     queryFn: () => notificationService.getMyNotifications(20),
-    enabled: !!isAuthenticated && isOpen,
+    enabled: !!isAuthenticated && !!accessToken && isOpen,
     refetchInterval: isOpen ? 4000 : false,
   });
 

@@ -34,6 +34,7 @@ export const errorHandler = (
   if (error instanceof AppError) {
     res.status(error.statusCode).json({
       success: false,
+      code: error.code,
       error: {
         code: error.code,
         message: error.message,

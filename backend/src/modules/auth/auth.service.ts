@@ -7,10 +7,14 @@ import { User } from '../users/user.model';
 import { RefreshToken } from './refreshToken.model';
 import { hashPassword, comparePassword } from '../../utils/hash';
 import { generateAccessToken, generateRefreshToken } from '../../utils/jwt';
-import { Errors } from '../../common/errors/AppError';
+import { AppError, Errors } from '../../common/errors/AppError';
 import { EmailService } from '../../services/email.service';
 
 export const MAX_ACTIVE_SESSIONS = 3;
+export const MAX_OTP_ATTEMPTS = 5;
+export const MAX_LOGIN_ATTEMPTS = 5;
+export const LOGIN_LOCK_DURATION_MS = 15 * 60 * 1000;
+export const OTP_TTL_MS = 15 * 60 * 1000;
 
 export class AuthService {
   /**
@@ -72,7 +76,8 @@ export class AuthService {
     lastName?: string;
     role?: 'student' | 'instructor';
   }) {
-    const { email, password } = data;
+    const email = String(data.email || '').trim().toLowerCase();
+    const { password } = data;
 
     const existingUser = await User.findOne({ email });
     if (existingUser) {
@@ -104,7 +109,7 @@ export class AuthService {
     // Sinh mã OTP 6 chữ số và lưu bản băm HMAC-SHA256
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const otpHash = AuthService.hashOtp(otp);
-    const otpExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 phút
+    const otpExpires = new Date(Date.now() + OTP_TTL_MS);
 
     const user = await User.create({
       email,
@@ -115,6 +120,8 @@ export class AuthService {
       emailVerified: false,
       emailVerificationToken: otpHash,
       emailVerificationExpires: otpExpires,
+      emailVerificationAttempts: 0,
+      passwordResetAttempts: 0,
       otpAttempts: 0,
       profile: {
         firstName: firstName || 'Người dùng',
@@ -157,11 +164,13 @@ export class AuthService {
   }
 
   /**
-   * Xác thực tài khoản bằng mã OTP (giới hạn 5 lần thử, chống brute-force & race condition)
+   * Xác thực tài khoản bằng mã OTP (bộ đếm riêng emailVerificationAttempts, atomic pipeline chống race condition)
    */
-  static async verifyEmail(email: string, otp: string) {
+  static async verifyEmail(rawEmail: string, otp: string) {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    const now = new Date();
     const user = await User.findOne({ email }).select(
-      '+emailVerificationToken +emailVerificationExpires +otpAttempts'
+      '+emailVerificationToken +emailVerificationExpires +emailVerificationAttempts'
     );
     if (!user) {
       throw Errors.badRequest('Mã OTP xác thực không chính xác hoặc đã hết hạn (15 phút).');
@@ -175,19 +184,49 @@ export class AuthService {
     const isTokenValid =
       Boolean(user.emailVerificationToken) &&
       Boolean(user.emailVerificationExpires) &&
-      user.emailVerificationExpires! >= new Date() &&
+      user.emailVerificationExpires! > now &&
+      (user.emailVerificationAttempts ?? 0) < MAX_OTP_ATTEMPTS &&
       AuthService.timingSafeEqualHex(user.emailVerificationToken!, inputHash);
 
     if (!isTokenValid) {
-      const updated = await User.findOneAndUpdate(
-        { _id: user._id, emailVerificationToken: { $ne: null } },
-        { $inc: { otpAttempts: 1 } },
-        { new: true }
-      ).select('+otpAttempts');
-      if ((updated?.otpAttempts || 0) >= 5) {
+      if (user.emailVerificationToken) {
         await User.updateOne(
-          { _id: user._id },
-          { $set: { emailVerificationToken: null, emailVerificationExpires: null, otpAttempts: 0 } }
+          { _id: user._id, emailVerificationToken: { $ne: null } },
+          [
+            {
+              $set: {
+                _nextEmailOtpAttempts: {
+                  $add: [{ $ifNull: ['$emailVerificationAttempts', 0] }, 1],
+                },
+              },
+            },
+            {
+              $set: {
+                emailVerificationToken: {
+                  $cond: [
+                    { $gte: ['$_nextEmailOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    null,
+                    '$emailVerificationToken',
+                  ],
+                },
+                emailVerificationExpires: {
+                  $cond: [
+                    { $gte: ['$_nextEmailOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    null,
+                    '$emailVerificationExpires',
+                  ],
+                },
+                emailVerificationAttempts: {
+                  $cond: [
+                    { $gte: ['$_nextEmailOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    0,
+                    '$_nextEmailOtpAttempts',
+                  ],
+                },
+              },
+            },
+            { $unset: '_nextEmailOtpAttempts' },
+          ]
         );
       }
       throw Errors.badRequest('Mã OTP xác thực không chính xác hoặc đã hết hạn (15 phút).');
@@ -196,9 +235,10 @@ export class AuthService {
     const consumed = await User.findOneAndUpdate(
       {
         _id: user._id,
+        emailVerified: false,
         emailVerificationToken: user.emailVerificationToken,
-        emailVerificationExpires: { $gte: new Date() },
-        otpAttempts: { $lt: 5 },
+        emailVerificationExpires: { $gt: new Date() },
+        emailVerificationAttempts: { $lt: MAX_OTP_ATTEMPTS },
       },
       {
         $set: {
@@ -206,6 +246,7 @@ export class AuthService {
           status: 'active',
           emailVerificationToken: null,
           emailVerificationExpires: null,
+          emailVerificationAttempts: 0,
           otpAttempts: 0,
         },
       },
@@ -220,69 +261,91 @@ export class AuthService {
   }
 
   /**
-   * Gửi lại mã OTP xác thực email (response trung tính chống User Enumeration)
+   * Gửi lại mã OTP xác thực email (atomic update, không ảnh hưởng passwordResetAttempts, chống User Enumeration)
    */
-  static async resendVerificationOtp(email: string) {
+  static async resendVerificationOtp(rawEmail: string) {
+    const email = String(rawEmail || '').trim().toLowerCase();
     const neutralResponse = {
       success: true,
       message: 'Nếu tài khoản tồn tại và chưa xác thực, mã OTP mới đã được gửi đến email của bạn.',
     };
 
-    const user = await User.findOne({ email }).select('+emailVerificationToken +emailVerificationExpires');
-    if (!user || user.emailVerified) {
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpHash = AuthService.hashOtp(otp);
+    const otpExpires = new Date(Date.now() + OTP_TTL_MS);
+
+    const updatedUser = await User.findOneAndUpdate(
+      { email, emailVerified: false, status: { $ne: 'banned' } },
+      {
+        $set: {
+          emailVerificationToken: otpHash,
+          emailVerificationExpires: otpExpires,
+          emailVerificationAttempts: 0,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
       return neutralResponse;
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    user.emailVerificationToken = AuthService.hashOtp(otp);
-    user.emailVerificationExpires = new Date(Date.now() + 15 * 60 * 1000);
-    user.otpAttempts = 0;
-    await user.save();
-
-    const displayName = user.fullName || email;
+    const displayName = updatedUser.fullName || email;
     await EmailService.sendVerificationEmail(email, otp, displayName);
 
     return neutralResponse;
   }
 
   /**
-   * Yêu cầu khôi phục mật khẩu (response trung tính chống User Enumeration)
+   * Yêu cầu khôi phục mật khẩu (atomic update, không ảnh hưởng emailVerificationAttempts, chống User Enumeration)
    */
-  static async forgotPassword(email: string) {
+  static async forgotPassword(rawEmail: string) {
+    const email = String(rawEmail || '').trim().toLowerCase();
     const neutralResponse = {
       success: true,
       message: 'Nếu tài khoản tồn tại, hướng dẫn khôi phục mật khẩu đã được gửi đến email của bạn.',
     };
 
-    const user = await User.findOne({ email }).select('+passwordResetToken +passwordResetExpires');
-    if (!user || user.status === 'banned') {
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpHash = AuthService.hashOtp(otp);
+    const otpExpires = new Date(Date.now() + OTP_TTL_MS);
+
+    const updatedUser = await User.findOneAndUpdate(
+      { email, status: { $ne: 'banned' } },
+      {
+        $set: {
+          passwordResetToken: otpHash,
+          passwordResetExpires: otpExpires,
+          passwordResetAttempts: 0,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
       return neutralResponse;
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    user.passwordResetToken = AuthService.hashOtp(otp);
-    user.passwordResetExpires = new Date(Date.now() + 15 * 60 * 1000);
-    user.otpAttempts = 0;
-    await user.save();
-
-    const displayName = user.fullName || email;
+    const displayName = updatedUser.fullName || email;
     await EmailService.sendPasswordResetEmail(email, otp, displayName);
 
     return neutralResponse;
   }
 
   /**
-   * Đặt lại mật khẩu mới bằng mã OTP (giới hạn 5 lần thử, chống brute-force & race condition)
+   * Đặt lại mật khẩu mới bằng mã OTP (bộ đếm riêng passwordResetAttempts, atomic pipeline chống race condition)
    */
   static async resetPassword(data: { email: string; otp: string; newPassword: string }) {
-    const { email, otp, newPassword } = data;
+    const email = String(data.email || '').trim().toLowerCase();
+    const { otp, newPassword } = data;
+    const now = new Date();
 
     if (!newPassword || newPassword.length < 6) {
       throw Errors.badRequest('Mật khẩu mới phải có ít nhất 6 ký tự.');
     }
 
     const user = await User.findOne({ email }).select(
-      '+passwordHash +passwordResetToken +passwordResetExpires +otpAttempts'
+      '+passwordHash +passwordResetToken +passwordResetExpires +passwordResetAttempts'
     );
     if (!user) {
       throw Errors.badRequest('Mã OTP khôi phục mật khẩu không chính xác hoặc đã hết hạn.');
@@ -292,19 +355,49 @@ export class AuthService {
     const isTokenValid =
       Boolean(user.passwordResetToken) &&
       Boolean(user.passwordResetExpires) &&
-      user.passwordResetExpires! >= new Date() &&
+      user.passwordResetExpires! > now &&
+      (user.passwordResetAttempts ?? 0) < MAX_OTP_ATTEMPTS &&
       AuthService.timingSafeEqualHex(user.passwordResetToken!, inputHash);
 
     if (!isTokenValid) {
-      const updated = await User.findOneAndUpdate(
-        { _id: user._id, passwordResetToken: { $ne: null } },
-        { $inc: { otpAttempts: 1 } },
-        { new: true }
-      ).select('+otpAttempts');
-      if ((updated?.otpAttempts || 0) >= 5) {
+      if (user.passwordResetToken) {
         await User.updateOne(
-          { _id: user._id },
-          { $set: { passwordResetToken: null, passwordResetExpires: null, otpAttempts: 0 } }
+          { _id: user._id, passwordResetToken: { $ne: null } },
+          [
+            {
+              $set: {
+                _nextResetOtpAttempts: {
+                  $add: [{ $ifNull: ['$passwordResetAttempts', 0] }, 1],
+                },
+              },
+            },
+            {
+              $set: {
+                passwordResetToken: {
+                  $cond: [
+                    { $gte: ['$_nextResetOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    null,
+                    '$passwordResetToken',
+                  ],
+                },
+                passwordResetExpires: {
+                  $cond: [
+                    { $gte: ['$_nextResetOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    null,
+                    '$passwordResetExpires',
+                  ],
+                },
+                passwordResetAttempts: {
+                  $cond: [
+                    { $gte: ['$_nextResetOtpAttempts', MAX_OTP_ATTEMPTS] },
+                    0,
+                    '$_nextResetOtpAttempts',
+                  ],
+                },
+              },
+            },
+            { $unset: '_nextResetOtpAttempts' },
+          ]
         );
       }
       throw Errors.badRequest('Mã OTP khôi phục mật khẩu không chính xác hoặc đã hết hạn.');
@@ -315,14 +408,15 @@ export class AuthService {
       {
         _id: user._id,
         passwordResetToken: user.passwordResetToken,
-        passwordResetExpires: { $gte: new Date() },
-        otpAttempts: { $lt: 5 },
+        passwordResetExpires: { $gt: new Date() },
+        passwordResetAttempts: { $lt: MAX_OTP_ATTEMPTS },
       },
       {
         $set: {
           passwordHash: newHash,
           passwordResetToken: null,
           passwordResetExpires: null,
+          passwordResetAttempts: 0,
           otpAttempts: 0,
           loginAttempts: 0,
           lockUntil: null,
@@ -345,9 +439,10 @@ export class AuthService {
   }
 
   /**
-   * Login user and return tokens (Enforces max 3 active sessions with FIFO eviction)
+   * Login user and return tokens (Atomic lockout, Email verification guard, Max 3 active sessions FIFO)
    */
-  static async login(email: string, password: string, ip?: string, userAgent?: string) {
+  static async login(rawEmail: string, password: string, ip?: string, userAgent?: string) {
+    const email = String(rawEmail || '').trim().toLowerCase();
     const user = await User.findOne({ email }).select('+passwordHash');
     if (!user) {
       throw Errors.badRequest('Email hoặc mật khẩu không chính xác');
@@ -358,26 +453,111 @@ export class AuthService {
       throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
     }
 
-    // Check brute force
-    if (user.lockUntil && user.lockUntil > new Date()) {
+    // Check brute force lock
+    const initialNow = new Date();
+    if (user.lockUntil && user.lockUntil > initialNow) {
       throw Errors.forbidden('Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng thử lại sau 15 phút.');
     }
 
     const isMatch = await comparePassword(password, user.passwordHash);
     if (!isMatch) {
-      user.loginAttempts += 1;
-      if (user.loginAttempts >= 5) {
-        user.lockUntil = new Date(Date.now() + 15 * 60 * 1000); // lock 15m
+      const attemptNow = new Date();
+      const lockUntilDate = new Date(attemptNow.getTime() + LOGIN_LOCK_DURATION_MS);
+
+      // Atomic pipeline: tăng loginAttempts và chỉ đặt lockUntil đúng ở lần chạm ngưỡng 5;
+      // các request đồng thời đến sau khi đã khóa không khớp filter nên không ghi đè/kéo dài lockUntil.
+      const failedUpdate = await User.findOneAndUpdate(
+        {
+          _id: user._id,
+          $or: [{ lockUntil: null }, { lockUntil: { $lte: attemptNow } }],
+        },
+        [
+          {
+            $set: {
+              _baseLoginAttempts: {
+                $cond: [
+                  {
+                    $and: [
+                      { $ne: [{ $ifNull: ['$lockUntil', null] }, null] },
+                      { $lte: ['$lockUntil', attemptNow] },
+                    ],
+                  },
+                  0,
+                  { $ifNull: ['$loginAttempts', 0] },
+                ],
+              },
+            },
+          },
+          {
+            $set: {
+              _nextLoginAttempts: { $add: ['$_baseLoginAttempts', 1] },
+            },
+          },
+          {
+            $set: {
+              loginAttempts: '$_nextLoginAttempts',
+              lockUntil: {
+                $cond: [
+                  { $gte: ['$_nextLoginAttempts', MAX_LOGIN_ATTEMPTS] },
+                  lockUntilDate,
+                  null,
+                ],
+              },
+            },
+          },
+          { $unset: ['_baseLoginAttempts', '_nextLoginAttempts'] },
+        ],
+        { new: true }
+      );
+
+      if (!failedUpdate) {
+        throw Errors.forbidden('Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng thử lại sau 15 phút.');
       }
-      await user.save();
+
       throw Errors.badRequest('Email hoặc mật khẩu không chính xác');
     }
 
-    // Reset login attempts
-    user.loginAttempts = 0;
-    user.lockUntil = undefined;
-    user.lastLoginAt = new Date();
-    await user.save();
+    // Xác minh tài khoản chưa bị khóa bởi một request song song ngay trước đó
+    const postVerifyNow = new Date();
+    const currentlyLocked = await User.exists({
+      _id: user._id,
+      lockUntil: { $gt: postVerifyNow },
+    });
+    if (currentlyLocked) {
+      throw Errors.forbidden('Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng thử lại sau 15 phút.');
+    }
+
+    // Kiểm tra xác thực email SAU khi đã xác minh mật khẩu đúng (chống dò trạng thái verify khi chưa biết mật khẩu)
+    if (!user.emailVerified) {
+      throw new AppError(
+        'Tài khoản chưa được xác thực email. Vui lòng nhập mã OTP đã gửi tới email của bạn.',
+        403,
+        'EMAIL_NOT_VERIFIED'
+      );
+    }
+
+    // Reset login attempts atomically & đảm bảo tài khoản chưa bị khóa/banned đồng thời
+    const activeUser = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        status: { $ne: 'banned' },
+        emailVerified: true,
+        $or: [{ lockUntil: null }, { lockUntil: { $lte: postVerifyNow } }],
+      },
+      {
+        $set: {
+          loginAttempts: 0,
+          lockUntil: null,
+          lastLoginAt: postVerifyNow,
+          ...(ip ? { lastLoginIp: ip } : {}),
+        },
+      },
+      { new: true }
+    );
+
+    if (!activeUser) {
+      throw Errors.forbidden('Tài khoản tạm thời bị khóa hoặc không hợp lệ. Vui lòng thử lại sau.');
+    }
 
     const userIdStr = user._id.toString();
 
@@ -406,12 +586,12 @@ export class AuthService {
     // 4. Tạo Access Token có gắn sessionId
     const accessToken = generateAccessToken({
       userId: userIdStr,
-      role: user.role,
+      role: activeUser.role,
       sessionId,
     });
 
     return {
-      user,
+      user: activeUser,
       accessToken,
       refreshToken,
       sessionId,
@@ -510,14 +690,22 @@ export class AuthService {
   }
 
   /**
-   * Logout user and revoke ONLY the current session
+   * Logout user and revoke ONLY the verified current session (idempotent, never trusts client-supplied sessionId)
    */
-  static async logout(refreshTokenString?: string, sessionId?: string) {
+  static async logout(
+    refreshTokenString?: string,
+    verifiedSession?: { userId: string; sessionId?: string }
+  ) {
     const now = new Date();
-    if (refreshTokenString) {
-      const tokenHash = crypto.createHash('sha256').update(refreshTokenString).digest('hex');
+
+    if (typeof refreshTokenString === 'string' && refreshTokenString.trim().length > 0) {
+      const tokenHash = crypto.createHash('sha256').update(refreshTokenString.trim()).digest('hex');
       await RefreshToken.findOneAndUpdate(
-        { $or: [{ tokenHash }, { previousTokenHash: tokenHash }] },
+        {
+          tokenHash,
+          isRevoked: false,
+          expiresAt: { $gt: now },
+        },
         {
           $set: {
             isRevoked: true,
@@ -527,15 +715,29 @@ export class AuthService {
         }
       );
     }
-    if (sessionId && /^[0-9a-fA-F]{24}$/.test(sessionId)) {
-      await RefreshToken.findByIdAndUpdate(sessionId, {
-        $set: {
-          isRevoked: true,
-          revokedAt: now,
-          revokedReason: 'single_logout',
+
+    if (
+      verifiedSession?.userId &&
+      verifiedSession?.sessionId &&
+      /^[0-9a-fA-F]{24}$/.test(verifiedSession.sessionId)
+    ) {
+      await RefreshToken.findOneAndUpdate(
+        {
+          _id: verifiedSession.sessionId,
+          userId: verifiedSession.userId,
+          isRevoked: false,
+          expiresAt: { $gt: now },
         },
-      });
+        {
+          $set: {
+            isRevoked: true,
+            revokedAt: now,
+            revokedReason: 'single_logout',
+          },
+        }
+      );
     }
+
     return { success: true };
   }
 }

@@ -51,6 +51,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const { isAuthenticated, accessToken, isAuthInitializing } = useAuthStore();
 
   // Giữ thời gian đang xem khi làm mới Signed Token hoặc khôi phục từ tiến trình đã lưu
   const resumeTimeRef = useRef<number>(initialPosition || 0);
@@ -173,13 +174,16 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   );
 
   useEffect(() => {
+    if (isAuthInitializing || (isAuthenticated && !accessToken)) {
+      return;
+    }
     fetchSignedStream(false);
     return () => {
       if (refreshTimerRef.current) {
         window.clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [fetchSignedStream]);
+  }, [fetchSignedStream, isAuthInitializing, isAuthenticated, accessToken]);
 
   // 6. Khởi tạo HLS.js hoặc Native HLS / MP4 Stream và dọn dẹp chống Memory Leak
   useEffect(() => {

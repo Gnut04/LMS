@@ -13,53 +13,76 @@ export interface RegisterCredentials {
   role?: 'student' | 'instructor';
 }
 
-export interface AuthResponse {
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: 'student' | 'instructor' | 'admin' | 'super_admin';
+  instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  name: string;
+  avatarUrl?: string;
+}
+
+export interface RegisterResponse {
   success: boolean;
-  message?: string;
+  message: string;
   user: {
     id: string;
     email: string;
     role: 'student' | 'instructor' | 'admin' | 'super_admin';
     instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
-    name: string;
-    avatarUrl?: string;
   };
   instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
   pendingInstructor?: boolean;
+}
+
+export interface LoginResponse {
+  success: boolean;
+  message?: string;
   accessToken: string;
-  otp?: string;
+  user: AuthUser;
+}
+
+export type AuthResponse = LoginResponse;
+
+export interface BasicActionResponse {
+  success: boolean;
+  message: string;
 }
 
 export const authService = {
-  login: async (credentials: LoginCredentials): Promise<AuthResponse> => {
+  login: async (credentials: LoginCredentials): Promise<LoginResponse> => {
     return apiClient.post('/auth/login', credentials);
   },
 
-  register: async (data: RegisterCredentials): Promise<AuthResponse> => {
+  register: async (data: RegisterCredentials): Promise<RegisterResponse> => {
     return apiClient.post('/auth/register', data);
   },
 
-  verifyEmail: async (data: { email: string; otp: string }): Promise<{ success: boolean; message: string }> => {
+  verifyEmail: async (data: { email: string; otp: string }): Promise<BasicActionResponse & { emailVerified?: boolean }> => {
     return apiClient.post('/auth/verify-email', data);
   },
 
-  resendVerificationOtp: async (data: { email: string }): Promise<{ success: boolean; message: string; otp?: string }> => {
+  resendVerificationOtp: async (data: { email: string }): Promise<BasicActionResponse> => {
     return apiClient.post('/auth/resend-verification-otp', data);
   },
 
-  forgotPassword: async (data: { email: string }): Promise<{ success: boolean; message: string; otp?: string }> => {
+  forgotPassword: async (data: { email: string }): Promise<BasicActionResponse> => {
     return apiClient.post('/auth/forgot-password', data);
   },
 
-  resetPassword: async (data: { email: string; otp: string; newPassword: string }): Promise<{ success: boolean; message: string }> => {
+  resetPassword: async (data: { email: string; otp: string; newPassword: string }): Promise<BasicActionResponse> => {
     return apiClient.post('/auth/reset-password', data);
   },
 
-  logout: async () => {
+  logout: async (): Promise<BasicActionResponse> => {
     return apiClient.post('/auth/logout');
   },
-  
-  getMe: async (): Promise<AuthResponse> => {
+
+  logoutAll: async (): Promise<BasicActionResponse> => {
+    return apiClient.post('/auth/logout-all');
+  },
+
+  getMe: async (): Promise<LoginResponse> => {
     return apiClient.get('/auth/me');
-  }
+  },
 };

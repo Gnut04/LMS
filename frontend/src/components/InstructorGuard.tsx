@@ -14,7 +14,7 @@ import { Clock, GraduationCap, ArrowLeft, XCircle } from 'lucide-react';
 
 export function InstructorGuard() {
   const navigate = useNavigate();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
 
   const isInstructorOrAdmin =
     user?.role === 'instructor' ||
@@ -28,6 +28,8 @@ export function InstructorGuard() {
     !isInstructorOrAdmin && user?.instructorStatus === 'rejected';
 
   useEffect(() => {
+    if (isAuthInitializing) return;
+
     // Case 1: Chưa đăng nhập → redirect /login
     if (!isAuthenticated || !user) {
       navigate('/login', { replace: true });
@@ -38,10 +40,10 @@ export function InstructorGuard() {
     if (!isInstructorOrAdmin && !isPending && !isRejected) {
       navigate('/', { replace: true });
     }
-  }, [isAuthenticated, user, isInstructorOrAdmin, isPending, isRejected, navigate]);
+  }, [isAuthInitializing, isAuthenticated, user, isInstructorOrAdmin, isPending, isRejected, navigate]);
 
-  // Đang redirect hoặc chưa có dữ liệu user
-  if (!isAuthenticated || !user) {
+  // Đang khôi phục phiên sau F5 hoặc đang redirect
+  if (isAuthInitializing || !isAuthenticated || !user || !accessToken) {
     return null;
   }
 

@@ -6,6 +6,8 @@ import { Input } from "./ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { useAuthStore } from "@/store/auth.store";
 import { authService } from "@/services/auth.service";
+import { parseErrorMessage } from "@/services/api";
+import { toast } from "@/store/toast.store";
 import { NotificationBell } from "./NotificationBell";
 
 export function Header() {
@@ -15,10 +17,18 @@ export function Header() {
 
   const handleLogout = async () => {
     try {
-      await authService.logout();
-    } finally {
-      logout();
-      navigate("/");
+      const res = await authService.logout();
+      if (res?.success) {
+        logout();
+        toast.success("Đã đăng xuất thành công.");
+        navigate("/");
+      } else {
+        toast.error("Không thể đăng xuất phiên hiện tại. Vui lòng thử lại.");
+      }
+    } catch (err: any) {
+      toast.error(
+        parseErrorMessage(err) || "Không thể kết nối máy chủ để đăng xuất. Vui lòng thử lại."
+      );
     }
   };
 

@@ -7,20 +7,96 @@ const apiClient = axios.create({
   baseURL: '/api/v1',
   headers: {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   },
   withCredentials: true, // Crucial for sending/receiving HTTP-Only cookies (refresh token)
 });
 
-// Request Interceptor: Attach Access Token
-apiClient.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().accessToken;
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+function isSingleLogoutUrl(url?: string): boolean {
+  if (!url) return false;
+  return /(^|\/)auth\/logout(\?|$)/.test(url);
+}
+
+function isBypassRefreshUrl(url?: string): boolean {
+  if (!url) return false;
+  return (
+    url.includes('auth/refresh') ||
+    url.includes('auth/login') ||
+    url.includes('auth/register') ||
+    url.includes('auth/verify-email') ||
+    url.includes('auth/resend-verification-otp') ||
+    url.includes('auth/forgot-password') ||
+    url.includes('auth/reset-password') ||
+    isSingleLogoutUrl(url)
+  );
+}
+
+// Quản lý hàng đợi Refresh Token duy nhất trên toàn ứng dụng để chống race condition & Reuse Detection khi F5
+let refreshPromise: Promise<string> | null = null;
+
+export function refreshAccessToken(): Promise<string> {
+  if (refreshPromise) {
+    return refreshPromise;
   }
-  return config;
-}, (error) => {
-  return Promise.reject(error);
-});
+
+  useAuthStore.getState().setAuthInitializing(true);
+
+  refreshPromise = axios
+    .post(
+      '/api/v1/auth/refresh',
+      {},
+      {
+        withCredentials: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      }
+    )
+    .then((res) => {
+      const newAccessToken = res.data?.accessToken;
+      if (!newAccessToken || typeof newAccessToken !== 'string') {
+        throw new Error('No access token returned');
+      }
+      // Cập nhật accessToken vào store TRƯỚC khi resolve cho các request đang chờ retry
+      useAuthStore.getState().setAccessToken(newAccessToken);
+      return newAccessToken;
+    })
+    .catch((err) => {
+      // Xóa trạng thái xác thực không còn hợp lệ & kết thúc trạng thái khởi tạo phiên
+      useAuthStore.getState().logout();
+      throw err;
+    })
+    .finally(() => {
+      refreshPromise = null;
+    });
+
+  return refreshPromise;
+}
+
+// Request Interceptor: Attach Access Token (hoặc chờ khôi phục phiên nếu vừa F5)
+apiClient.interceptors.request.use(
+  async (config) => {
+    let token = useAuthStore.getState().accessToken;
+    const { isAuthenticated } = useAuthStore.getState();
+
+    if (!token && isAuthenticated && !isBypassRefreshUrl(config.url)) {
+      try {
+        token = await refreshAccessToken();
+      } catch {
+        token = null;
+      }
+    }
+
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => {
+    return Promise.reject(error);
+  }
+);
 
 // Helper lấy nội dung text từ error payload
 export function parseErrorMessage(error: any): string {
@@ -32,9 +108,6 @@ export function parseErrorMessage(error: any): string {
   return '';
 }
 
-// Quản lý hàng đợi Refresh Token để tránh gọi trùng lặp đồng thời (race condition)
-let refreshPromise: Promise<string> | null = null;
-
 // Response Interceptor: Handle 401, 403 & Token Refresh Rotation
 apiClient.interceptors.response.use(
   (response) => response.data,
@@ -42,10 +115,12 @@ apiClient.interceptors.response.use(
     const originalRequest = error.config;
     const errData = error.response?.data;
     const errorMsg = parseErrorMessage(errData) || error.message || '';
+    const errCode = errData?.code || errData?.error?.code;
 
     // Nếu tài khoản bị khóa trong khi đang đăng nhập (không phải ở trang login)
     if (
       error.response?.status === 403 &&
+      errCode !== 'EMAIL_NOT_VERIFIED' &&
       (errorMsg.includes('khóa') || errorMsg.includes('banned')) &&
       !originalRequest?.url?.includes('auth/login')
     ) {
@@ -60,7 +135,7 @@ apiClient.interceptors.response.use(
     // Nếu phiên bị thu hồi do đăng nhập quá 3 thiết bị hoặc bị thu hồi bảo mật
     if (
       error.response?.status === 401 &&
-      errData?.code === 'SESSION_REVOKED' &&
+      errCode === 'SESSION_REVOKED' &&
       !originalRequest?.url?.includes('auth/login')
     ) {
       useAuthStore.getState().logout();
@@ -68,48 +143,34 @@ apiClient.interceptors.response.use(
       return Promise.reject(errData || error);
     }
 
-    // Tự động thử Refresh Token 1 lần khi Access Token hết hạn (401)
+    const hadAuthContext =
+      Boolean(originalRequest?.headers?.Authorization) ||
+      useAuthStore.getState().isAuthenticated;
+
+    // Tự động thử Refresh Token tối đa 1 lần khi Access Token hết hạn (401)
     if (
       error.response?.status === 401 &&
       originalRequest &&
       !originalRequest._retry &&
-      !originalRequest.url?.includes('auth/refresh') &&
-      !originalRequest.url?.includes('auth/login') &&
-      !originalRequest.url?.includes('auth/register')
+      hadAuthContext &&
+      !isBypassRefreshUrl(originalRequest.url)
     ) {
       originalRequest._retry = true;
 
       try {
-        if (!refreshPromise) {
-          refreshPromise = axios
-            .post('/api/v1/auth/refresh', {}, { withCredentials: true })
-            .then((res) => {
-              const newAccessToken = res.data?.accessToken;
-              if (!newAccessToken) {
-                throw new Error('No access token returned');
-              }
-              useAuthStore.getState().setAccessToken(newAccessToken);
-              return newAccessToken as string;
-            })
-            .finally(() => {
-              refreshPromise = null;
-            });
-        }
-
-        const newToken = await refreshPromise;
+        const newToken = await refreshAccessToken();
         originalRequest.headers = originalRequest.headers || {};
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
         return apiClient(originalRequest);
       } catch (refreshErr) {
-        useAuthStore.getState().logout();
         return Promise.reject(errData || refreshErr);
       }
     }
 
-    // Nếu 401 trên chính endpoint refresh hoặc retry thất bại
+    // Nếu 401 trên chính endpoint refresh hoặc retry thất bại (trừ các endpoint auth công khai)
     if (
       error.response?.status === 401 &&
-      !originalRequest?.url?.includes('auth/login')
+      !isBypassRefreshUrl(originalRequest?.url)
     ) {
       useAuthStore.getState().logout();
     }

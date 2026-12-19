@@ -27,11 +27,13 @@ import { Header } from '@/components/Header';
 import { Button } from '@/components/ui/button';
 import { orderService } from '@/services/order.service';
 import { queryClient } from '@/lib/queryClient';
+import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 
 export function VietqrCheckout() {
   const { orderId } = useParams<{ orderId: string }>();
   const navigate = useNavigate();
+  const { isAuthenticated, accessToken, isAuthInitializing } = useAuthStore();
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [isSuccessPaid, setIsSuccessPaid] = useState(false);
 
@@ -39,7 +41,7 @@ export function VietqrCheckout() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['vietqr-order-info', orderId],
     queryFn: () => orderService.getVietqrPaymentDetails(orderId!),
-    enabled: Boolean(orderId),
+    enabled: Boolean(orderId) && !isAuthInitializing && isAuthenticated && Boolean(accessToken),
   });
 
   // 2. Real-time Auto-Polling: Kiểm tra trạng thái đơn hàng mỗi 3 giây (SePay Webhook)
@@ -66,7 +68,7 @@ export function VietqrCheckout() {
       }
       return res.data;
     },
-    enabled: Boolean(orderId && !isSuccessPaid),
+    enabled: Boolean(orderId && !isSuccessPaid) && !isAuthInitializing && isAuthenticated && Boolean(accessToken),
     refetchInterval: isSuccessPaid ? false : 3000,
   });
 

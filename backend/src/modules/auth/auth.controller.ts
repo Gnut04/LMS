@@ -7,19 +7,105 @@ import { AuthService } from './auth.service';
 import { User } from '../users/user.model';
 import { generateAccessToken } from '../../utils/jwt';
 import { Errors } from '../../common/errors/AppError';
+import { env } from '../../config/env';
+
+function isAllowedClientOrigin(origin: string): boolean {
+  if (!origin) return true;
+  if (origin === env.CLIENT_URL) return true;
+  if (
+    env.NODE_ENV !== 'production' &&
+    (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Phòng chống CSRF cho các endpoint POST sử dụng HttpOnly Refresh Cookie (/refresh, /logout):
+ * 1. Kết hợp với SameSite=Strict trên cookie.
+ * 2. Kiểm tra Origin / Referer khi trình duyệt đính kèm phải khớp CLIENT_URL.
+ * 3. Chặn các simple Content-Type của HTML <form> cross-site (urlencoded, multipart, text/plain)
+ *    nếu không có custom header X-Requested-With hoặc Authorization Bearer.
+ */
+export function verifyCookieCsrf(req: Request, res: Response, next: NextFunction): void {
+  const originHeader = req.headers.origin;
+  if (typeof originHeader === 'string' && originHeader.length > 0) {
+    if (!isAllowedClientOrigin(originHeader)) {
+      res.status(403).json({
+        success: false,
+        code: 'CSRF_BLOCKED',
+        error: { code: 'CSRF_BLOCKED', message: 'Cross-origin cookie request rejected' },
+      });
+      return;
+    }
+  } else if (typeof req.headers.referer === 'string' && req.headers.referer.length > 0) {
+    try {
+      const refererOrigin = new URL(req.headers.referer).origin;
+      if (!isAllowedClientOrigin(refererOrigin)) {
+        res.status(403).json({
+          success: false,
+          code: 'CSRF_BLOCKED',
+          error: { code: 'CSRF_BLOCKED', message: 'Cross-origin referer request rejected' },
+        });
+        return;
+      }
+    } catch {
+      res.status(403).json({
+        success: false,
+        code: 'CSRF_BLOCKED',
+        error: { code: 'CSRF_BLOCKED', message: 'Invalid referer header' },
+      });
+      return;
+    }
+  }
+
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  const isSimpleFormContentType =
+    contentType.startsWith('application/x-www-form-urlencoded') ||
+    contentType.startsWith('multipart/form-data') ||
+    contentType.startsWith('text/plain');
+  const hasCustomHeader =
+    Boolean(req.headers['x-requested-with']) ||
+    Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+
+  if (isSimpleFormContentType && !hasCustomHeader) {
+    res.status(403).json({
+      success: false,
+      code: 'CSRF_BLOCKED',
+      error: { code: 'CSRF_BLOCKED', message: 'Simple form POST is not permitted on cookie auth endpoints' },
+    });
+    return;
+  }
+
+  next();
+}
 
 export class AuthController {
   /**
-   * Helper to set cookie
+   * Helper to set HttpOnly Refresh Token cookie
    */
   private static setTokenCookie(res: Response, token: string) {
     const cookieOptions = {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict' as const,
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     };
     res.cookie('refreshToken', token, cookieOptions);
+  }
+
+  /**
+   * Helper to clear HttpOnly Refresh Token cookie with matching attributes
+   */
+  private static clearTokenCookie(res: Response) {
+    res.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict' as const,
+      path: '/',
+    });
   }
 
   /**
@@ -126,6 +212,7 @@ export class AuthController {
 
       res.status(200).json({
         success: true,
+        message: 'Đăng nhập thành công.',
         accessToken,
         user: {
           id: user._id,
@@ -133,6 +220,7 @@ export class AuthController {
           role: user.role,
           instructorStatus: user.instructorStatus || 'none',
           name: user.fullName || user.email.split('@')[0],
+          avatarUrl: user.profile?.avatar,
         },
       });
     } catch (error) {
@@ -191,11 +279,13 @@ export class AuthController {
 
       res.status(200).json({
         success: true,
+        message: 'Token refreshed successfully',
         accessToken: result.accessToken,
       });
     } catch (error: any) {
-      res.clearCookie('refreshToken');
+      AuthController.clearTokenCookie(res);
       res.status(401).json({
+        success: false,
         error: error?.message || 'Session expired, please login again',
         code: 'SESSION_EXPIRED',
       });
@@ -203,14 +293,18 @@ export class AuthController {
   }
 
   /**
-   * Đăng xuất (Chỉ thu hồi phiên hiện tại)
+   * Đăng xuất (Chỉ thu hồi phiên hiện tại - hoạt động an toàn & idempotent kể cả khi Access Token hết hạn)
    */
   static async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { refreshToken } = req.cookies;
-      await AuthService.logout(refreshToken, req.user?.sessionId);
-      
-      res.clearCookie('refreshToken');
+      const refreshToken = req.cookies?.refreshToken;
+      const verifiedSession = req.user
+        ? { userId: req.user.userId, sessionId: req.user.sessionId }
+        : undefined;
+
+      await AuthService.logout(refreshToken, verifiedSession);
+
+      AuthController.clearTokenCookie(res);
       res.status(200).json({ success: true, message: 'Logged out successfully' });
     } catch (error) {
       next(error);
@@ -224,11 +318,11 @@ export class AuthController {
     try {
       const userId = req.user?.userId;
       if (!userId) {
-        res.status(401).json({ error: 'Not authorized' });
+        res.status(401).json({ success: false, error: 'Not authorized' });
         return;
       }
       await AuthService.revokeAllUserSessions(userId, 'logout_all');
-      res.clearCookie('refreshToken');
+      AuthController.clearTokenCookie(res);
       res.status(200).json({
         success: true,
         message: 'Đã đăng xuất khỏi tất cả các thiết bị thành công.',

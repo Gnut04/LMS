@@ -291,4 +291,215 @@ describe('Integration: Auth, Session Limit (Max 3 FIFO) & Token Rotation', () =>
     expect(outAll.status).toBe(200);
     expect(await RefreshToken.countDocuments({ userId, isRevoked: false })).toBe(0);
   });
+
+  it('[BUG-AUTH-02] should handle pending instructor registration and block unverified email login with 403 EMAIL_NOT_VERIFIED without leaking verification state on wrong password', async () => {
+    const email = 'unverified.inst@test.com';
+    const password = 'Password123!';
+
+    const regRes = await request(app).post('/api/v1/auth/register').send({
+      email,
+      password,
+      fullName: 'Pending Instructor',
+      role: 'instructor',
+    });
+    expect(regRes.status).toBe(201);
+    expect(regRes.body.otp).toBeUndefined();
+    expect(regRes.body.user.role).toBe('student');
+    expect(regRes.body.user.instructorStatus).toBe('pending');
+    expect(regRes.body.pendingInstructor).toBe(true);
+    expect(EmailService.sendInstructorPendingEmail).toHaveBeenCalledTimes(1);
+
+    // 1. Wrong password on unverified account -> MUST return 400 BAD_REQUEST (no verification status leak)
+    const wrongPwdRes = await request(app).post('/api/v1/auth/login').send({
+      email,
+      password: 'WrongPassword999!',
+    });
+    expect(wrongPwdRes.status).toBe(400);
+    expect(wrongPwdRes.body.code).not.toBe('EMAIL_NOT_VERIFIED');
+    expect(wrongPwdRes.body.error?.code).not.toBe('EMAIL_NOT_VERIFIED');
+
+    // 2. Correct password on unverified account -> MUST return 403 EMAIL_NOT_VERIFIED & issue no tokens
+    const unverifiedLogin = await request(app).post('/api/v1/auth/login').send({
+      email,
+      password,
+    });
+    expect(unverifiedLogin.status).toBe(403);
+    expect(unverifiedLogin.body.code).toBe('EMAIL_NOT_VERIFIED');
+    expect(unverifiedLogin.body.error?.code).toBe('EMAIL_NOT_VERIFIED');
+    expect(unverifiedLogin.body.accessToken).toBeUndefined();
+    expect(unverifiedLogin.headers['set-cookie']).toBeUndefined();
+
+    // 3. Verify OTP -> login now succeeds with HttpOnly; SameSite=Strict cookie
+    const verifyRes = await request(app).post('/api/v1/auth/verify-email').send({
+      email,
+      otp: capturedVerifyOtp,
+    });
+    expect(verifyRes.status).toBe(200);
+
+    const verifiedLogin = await request(app).post('/api/v1/auth/login').send({
+      email,
+      password,
+    });
+    expect(verifiedLogin.status).toBe(200);
+    expect(verifiedLogin.body.accessToken).toBeDefined();
+    const cookies = (verifiedLogin.headers['set-cookie'] as unknown as string[]) || [];
+    expect(cookies.some((c) => c.includes('refreshToken=') && c.includes('HttpOnly') && c.includes('SameSite=Strict'))).toBe(true);
+  });
+
+  it('[BUG-AUTH-03] should atomically lock account after 5 concurrent failed login attempts without extending lockUntil on extra concurrent failures', async () => {
+    const { email, password, userId } = await registerAndVerifyUser('atomic.lock@test.com');
+
+    // Fire 8 concurrent wrong-password requests
+    const concurrentFailures = await Promise.all(
+      Array.from({ length: 8 }, (_, idx) =>
+        request(app)
+          .post('/api/v1/auth/login')
+          .send({ email, password: `WrongPass_${idx}_!` })
+      )
+    );
+    concurrentFailures.forEach((r) => expect([400, 403]).toContain(r.status));
+
+    const lockedUser = await User.findById(userId).lean();
+    expect(lockedUser?.loginAttempts).toBe(5);
+    expect(lockedUser?.lockUntil).toBeTruthy();
+    const firstLockTimestamp = new Date(lockedUser!.lockUntil!).getTime();
+    expect(firstLockTimestamp).toBeGreaterThan(Date.now());
+
+    // Subsequent attempt after 25ms must NOT extend lockUntil and even valid password must be blocked with 403
+    await new Promise((r) => setTimeout(r, 25));
+    const blockedValidPwd = await request(app).post('/api/v1/auth/login').send({
+      email,
+      password,
+    });
+    expect(blockedValidPwd.status).toBe(403);
+
+    const lockedUserAfter = await User.findById(userId).lean();
+    expect(new Date(lockedUserAfter!.lockUntil!).getTime()).toBe(firstLockTimestamp);
+  });
+
+  it('[BUG-AUTH-03] should isolate emailVerificationAttempts from passwordResetAttempts and enforce single-use concurrent OTP consumption', async () => {
+    const email = 'isolated.otp@test.com';
+    const password = 'Password123!';
+
+    await request(app).post('/api/v1/auth/register').send({
+      email,
+      password,
+      fullName: 'Isolated OTP User',
+    });
+    const emailOtp = capturedVerifyOtp;
+
+    // Request password reset while email is still unverified
+    await request(app).post('/api/v1/auth/forgot-password').send({ email });
+    const resetOtp = capturedResetOtp;
+    expect(resetOtp).toMatch(/^\d{6}$/);
+
+    // Exhaust all 5 passwordResetAttempts -> must wipe passwordResetToken ONLY, leaving emailVerificationToken intact!
+    for (let i = 0; i < 5; i++) {
+      const badReset = await request(app).post('/api/v1/auth/reset-password').send({
+        email,
+        otp: `00000${i}`,
+        newPassword: 'NewPassword123!',
+      });
+      expect(badReset.status).toBe(400);
+    }
+
+    const realResetAfterLock = await request(app).post('/api/v1/auth/reset-password').send({
+      email,
+      otp: resetOtp,
+      newPassword: 'NewPassword123!',
+    });
+    expect(realResetAfterLock.status).toBe(400);
+
+    // Email verification OTP must STILL be valid; test concurrent single-use verification
+    const concurrentVerifies = await Promise.all([
+      request(app).post('/api/v1/auth/verify-email').send({ email, otp: emailOtp }),
+      request(app).post('/api/v1/auth/verify-email').send({ email, otp: emailOtp }),
+    ]);
+    expect(concurrentVerifies.some((r) => r.status === 200)).toBe(true);
+
+    const verifiedUser = await User.findOne({ email })
+      .select('+emailVerificationToken +passwordResetToken +emailVerificationAttempts +passwordResetAttempts')
+      .lean();
+    expect(verifiedUser?.emailVerified).toBe(true);
+    expect(verifiedUser?.emailVerificationToken).toBeNull();
+    expect(verifiedUser?.passwordResetToken).toBeNull();
+  });
+
+  it('[CLEANUP-AUTH-04] should enforce CSRF protection on cookie logout/refresh, ignore client-supplied sessionId, and revoke session via refreshToken cookie without Bearer header', async () => {
+    const { email, password, userId } = await registerAndVerifyUser('cookie.logout@test.com');
+
+    const agentA = request.agent(app);
+    const agentB = request.agent(app);
+    await agentA.post('/api/v1/auth/login').set('User-Agent', 'Browser-A').send({ email, password });
+    await agentB.post('/api/v1/auth/login').set('User-Agent', 'Browser-B').send({ email, password });
+
+    const sessionsBefore = await RefreshToken.find({ userId, isRevoked: false }).lean();
+    expect(sessionsBefore).toHaveLength(2);
+    const sessionB = sessionsBefore.find((s) => s.userAgent === 'Browser-B')!;
+
+    // 1. Cross-origin Origin header must be blocked 403 (CORS_ORIGIN_FORBIDDEN) and NOT revoke session
+    const csrfCrossOrigin = await agentA
+      .post('/api/v1/auth/logout')
+      .set('Origin', 'https://evil-attacker.example');
+    expect(csrfCrossOrigin.status).toBe(403);
+    expect(csrfCrossOrigin.body.code).toBe('CORS_ORIGIN_FORBIDDEN');
+    expect(await RefreshToken.countDocuments({ userId, isRevoked: false })).toBe(2);
+
+    // 1b. Cross-origin Referer header (without Origin) must be blocked 403 (CSRF_BLOCKED) by verifyCookieCsrf
+    const csrfCrossReferer = await agentA
+      .post('/api/v1/auth/logout')
+      .set('Referer', 'https://evil-attacker.example/csrf.html');
+    expect(csrfCrossReferer.status).toBe(403);
+    expect(csrfCrossReferer.body.code).toBe('CSRF_BLOCKED');
+    expect(await RefreshToken.countDocuments({ userId, isRevoked: false })).toBe(2);
+
+    // 2. Simple HTML form Content-Type CSRF attempt without X-Requested-With / Bearer must be blocked 403
+    const csrfFormPost = await agentA
+      .post('/api/v1/auth/logout')
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send('sessionId=' + sessionB._id.toString());
+    expect(csrfFormPost.status).toBe(403);
+    expect(csrfFormPost.body.code).toBe('CSRF_BLOCKED');
+    expect(await RefreshToken.countDocuments({ userId, isRevoked: false })).toBe(2);
+
+    // 3. Legitimate cookie-only logout WITHOUT Authorization Bearer header (e.g. expired RAM accessToken),
+    // even if attacker tries passing Browser-B's sessionId in body -> must revoke ONLY Browser-A and clear cookie!
+    const cookieOnlyLogout = await agentA
+      .post('/api/v1/auth/logout')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ sessionId: sessionB._id.toString() });
+    expect(cookieOnlyLogout.status).toBe(200);
+
+    const clearCookies = (cookieOnlyLogout.headers['set-cookie'] as unknown as string[]) || [];
+    expect(clearCookies.some((c) => c.startsWith('refreshToken=;'))).toBe(true);
+
+    const activeAfter = await RefreshToken.find({ userId, isRevoked: false }).lean();
+    expect(activeAfter).toHaveLength(1);
+    expect(activeAfter[0]._id.toString()).toBe(sessionB._id.toString());
+
+    // 4. Idempotent logout when no cookie or invalid cookie is present -> still returns 200
+    const emptyLogout = await request(app)
+      .post('/api/v1/auth/logout')
+      .set('X-Requested-With', 'XMLHttpRequest');
+    expect(emptyLogout.status).toBe(200);
+  });
+
+  it('should allow only one concurrent refresh rotation to succeed for the same refresh token', async () => {
+    const { email, password, userId } = await registerAndVerifyUser('concurrent.refresh@test.com');
+
+    const loginRes = await request(app).post('/api/v1/auth/login').send({ email, password });
+    const initialCookies = loginRes.headers['set-cookie'];
+
+    const refreshResults = await Promise.all([
+      request(app).post('/api/v1/auth/refresh').set('Cookie', initialCookies),
+      request(app).post('/api/v1/auth/refresh').set('Cookie', initialCookies),
+      request(app).post('/api/v1/auth/refresh').set('Cookie', initialCookies),
+    ]);
+
+    const okCount = refreshResults.filter((r) => r.status === 200).length;
+    const failCount = refreshResults.filter((r) => r.status === 401).length;
+    expect(okCount).toBe(1);
+    expect(failCount).toBe(2);
+    expect(await RefreshToken.countDocuments({ userId })).toBe(1);
+  });
 });

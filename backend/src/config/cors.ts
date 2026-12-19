@@ -12,6 +12,7 @@
 
 import { CorsOptions } from 'cors';
 import { env, isDev } from './env';
+import { AppError } from '../common/errors/AppError';
 
 export const corsOptions: CorsOptions = {
   // Only allow our frontend origin
@@ -31,7 +32,7 @@ export const corsOptions: CorsOptions = {
         // In development, log the blocked origin for debugging
         console.warn(`CORS blocked request from origin: ${origin}`);
       }
-      callback(new Error(`CORS: Origin ${origin} not allowed`));
+      callback(new AppError(`CORS: Origin ${origin} not allowed`, 403, 'CORS_ORIGIN_FORBIDDEN'));
     }
   },
 

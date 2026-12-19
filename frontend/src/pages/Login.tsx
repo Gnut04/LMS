@@ -63,8 +63,20 @@ export function Login() {
         navigate('/');
       }
     },
-    onError: (error: any) => {
-      const msg = parseErrorMessage(error) || 'Đăng nhập thất bại. Vui lòng kiểm tra lại email hoặc mật khẩu.';
+    onError: (error: any, variables) => {
+      const errCode = error?.code || error?.error?.code;
+      const msg =
+        parseErrorMessage(error) ||
+        'Đăng nhập thất bại. Vui lòng kiểm tra lại email hoặc mật khẩu.';
+
+      if (errCode === 'EMAIL_NOT_VERIFIED') {
+        toast.warning(
+          msg || 'Tài khoản chưa được xác thực email. Vui lòng nhập mã OTP để kích hoạt.'
+        );
+        navigate(`/verify-email?email=${encodeURIComponent(variables.email.trim())}`);
+        return;
+      }
+
       toast.error(msg);
     }
   });

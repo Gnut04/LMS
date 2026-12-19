@@ -17,7 +17,7 @@ export function CourseDetail() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, accessToken, user } = useAuthStore();
   const [checkoutError, setCheckoutError] = useState('');
 
   // Lấy thông tin khóa học
@@ -47,7 +47,7 @@ export function CourseDetail() {
   const { data: enrollmentData, isLoading: isLoadingEnrollment } = useQuery({
     queryKey: ['course-enrollment', course?._id],
     queryFn: () => enrollmentService.checkEnrollment(course!._id),
-    enabled: !!course?._id && isAuthenticated
+    enabled: !!course?._id && isAuthenticated && !!accessToken
   });
 
   const isEnrolled = Boolean((enrollmentData as any)?.data?.isEnrolled ?? (enrollmentData as any)?.isEnrolled);
@@ -56,7 +56,7 @@ export function CourseDetail() {
   const { data: progressData } = useQuery({
     queryKey: ['course-progress', course?._id],
     queryFn: () => enrollmentService.getCourseProgress(course!._id),
-    enabled: !!course?._id && isAuthenticated && isEnrolled
+    enabled: !!course?._id && isAuthenticated && !!accessToken && isEnrolled
   });
 
   const progress = (progressData as any)?.data;
@@ -82,7 +82,7 @@ export function CourseDetail() {
   const { data: myReviewData } = useQuery({
     queryKey: ['my-review', course?._id],
     queryFn: () => reviewService.getMyReview(course!._id),
-    enabled: !!course?._id && isAuthenticated && isEnrolled,
+    enabled: !!course?._id && isAuthenticated && !!accessToken && isEnrolled,
   });
 
   const myReview = (myReviewData as any)?.data;

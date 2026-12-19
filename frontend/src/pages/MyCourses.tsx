@@ -22,22 +22,22 @@ import { removeVietnameseTones } from '@/lib/utils';
 
 export function MyCourses() {
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing } = useAuthStore();
   const [activeTab, setActiveTab] = useState<'all' | 'in_progress' | 'completed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Chuyển hướng nếu chưa đăng nhập
+  // Chuyển hướng nếu chưa đăng nhập (chờ khôi phục phiên xong khi F5)
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthInitializing && !isAuthenticated) {
       navigate('/login');
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthInitializing, isAuthenticated, navigate]);
 
   // Lấy danh sách khóa học của tôi
   const { data: myCoursesData, isLoading } = useQuery({
     queryKey: ['my-courses'],
     queryFn: () => enrollmentService.getMyCourses(),
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !!accessToken,
   });
 
   const enrollments: MyCourseItem[] = useMemo(() => {

@@ -6,9 +6,11 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { userService, type UpdateProfilePayload, type ChangePasswordPayload } from '@/services/user.service';
+import { authService } from '@/services/auth.service';
+import { parseErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
@@ -26,12 +28,21 @@ import {
   EyeOff, 
   BookOpen, 
   GraduationCap, 
-  ArrowRight
+  ArrowRight,
+  LogOut
 } from 'lucide-react';
 
 export function ProfileSettings() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user: authUser, setUser: setAuthUser } = useAuthStore();
+  const {
+    user: authUser,
+    isAuthenticated,
+    accessToken,
+    isAuthInitializing,
+    setUser: setAuthUser,
+    logout,
+  } = useAuthStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [activeTab, setActiveTab] = useState<'profile' | 'security' | 'activity'>('profile');
@@ -58,10 +69,36 @@ export function ProfileSettings() {
   const [passwordSuccessMsg, setPasswordSuccessMsg] = useState('');
   const [passwordErrorMsg, setPasswordErrorMsg] = useState('');
 
-  // Fetch User Profile
+  useEffect(() => {
+    if (!isAuthInitializing && !isAuthenticated) {
+      navigate('/login', { replace: true });
+    }
+  }, [isAuthInitializing, isAuthenticated, navigate]);
+
+  // Fetch User Profile (chỉ gọi khi đã có accessToken trong RAM)
   const { data: profileData, isLoading } = useQuery({
     queryKey: ['user-profile'],
     queryFn: () => userService.getMyProfile(),
+    enabled: isAuthenticated && !!accessToken,
+  });
+
+  // Mutation Đăng xuất khỏi tất cả thiết bị (chỉ thông báo thành công khi Backend xác nhận)
+  const logoutAllMutation = useMutation({
+    mutationFn: () => authService.logoutAll(),
+    onSuccess: (res) => {
+      if (res?.success) {
+        logout();
+        toast.success(res.message || 'Đã đăng xuất khỏi tất cả các thiết bị thành công.');
+        navigate('/login', { replace: true });
+      } else {
+        toast.error('Không thể đăng xuất khỏi tất cả thiết bị. Vui lòng thử lại.');
+      }
+    },
+    onError: (err: any) => {
+      toast.error(
+        parseErrorMessage(err) || 'Không thể đăng xuất khỏi tất cả thiết bị. Vui lòng thử lại.'
+      );
+    },
   });
 
   const userData = profileData?.user;
@@ -637,6 +674,28 @@ export function ProfileSettings() {
                     </Button>
                   </div>
                 </form>
+
+                {/* Quản lý phiên đăng nhập đa thiết bị */}
+                <div className="mt-8 pt-6 border-t border-slate-200">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Phiên đăng nhập trên các thiết bị</h4>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Hệ thống giới hạn tối đa 3 thiết bị hoạt động đồng thời. Bạn có thể thu hồi toàn bộ phiên đăng nhập hiện có trên mọi thiết bị ngay lập tức.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={logoutAllMutation.isPending}
+                      onClick={() => logoutAllMutation.mutate()}
+                      className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 rounded-xl text-xs font-semibold shrink-0"
+                    >
+                      <LogOut className="w-3.5 h-3.5 mr-1.5" />
+                      {logoutAllMutation.isPending ? 'Đang xử lý...' : 'Đăng xuất khỏi tất cả thiết bị'}
+                    </Button>
+                  </div>
+                </div>
               </div>
             )}
 

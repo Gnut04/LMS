@@ -38,15 +38,17 @@ export interface IUser extends Document {
   profile: IUserProfile;
   // Email verification
   emailVerified: boolean;
-  emailVerificationToken?: string;
-  emailVerificationExpires?: Date;
+  emailVerificationToken?: string | null;
+  emailVerificationExpires?: Date | null;
+  emailVerificationAttempts: number;
   // Password reset
-  passwordResetToken?: string;
-  passwordResetExpires?: Date;
+  passwordResetToken?: string | null;
+  passwordResetExpires?: Date | null;
+  passwordResetAttempts: number;
   // Security
   otpAttempts: number;
   loginAttempts: number;
-  lockUntil?: Date;
+  lockUntil?: Date | null;
   lastLoginAt?: Date;
   lastLoginIp?: string;
   // Trạng thái xét duyệt Giảng viên (chỉ dùng khi đăng ký với role instructor)
@@ -111,10 +113,12 @@ const UserSchema = new Schema<IUser>(
     emailVerified: { type: Boolean, default: false },
     emailVerificationToken: { type: String, select: false, default: null },
     emailVerificationExpires: { type: Date, select: false, default: null },
+    emailVerificationAttempts: { type: Number, select: false, default: 0 },
 
     // Password reset
     passwordResetToken: { type: String, select: false, default: null },
     passwordResetExpires: { type: Date, select: false, default: null },
+    passwordResetAttempts: { type: Number, select: false, default: 0 },
 
     // Brute force protection
     otpAttempts: { type: Number, select: false, default: 0 },

@@ -15,8 +15,10 @@ interface AuthState {
   user: User | null;
   accessToken: string | null;
   isAuthenticated: boolean;
+  isAuthInitializing: boolean;
   setAuth: (user: User, accessToken: string) => void;
   setAccessToken: (accessToken: string) => void;
+  setAuthInitializing: (initializing: boolean) => void;
   setUser: (user: User) => void;
   logout: () => void;
 }
@@ -27,18 +29,27 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       accessToken: null,
       isAuthenticated: false,
+      isAuthInitializing: false,
       setAuth: (user, accessToken) => {
-        set({ user, accessToken, isAuthenticated: true });
+        set({ user, accessToken, isAuthenticated: true, isAuthInitializing: false });
       },
       setAccessToken: (accessToken) => {
-        set({ accessToken, isAuthenticated: true });
+        set({ accessToken, isAuthenticated: true, isAuthInitializing: false });
+      },
+      setAuthInitializing: (initializing) => {
+        set({ isAuthInitializing: initializing });
       },
       setUser: (user) => {
         set({ user });
       },
       logout: () => {
         queryClient.clear(); // Xóa sạch dữ liệu bài học/tiến độ khi đăng xuất
-        set({ user: null, accessToken: null, isAuthenticated: false });
+        set({
+          user: null,
+          accessToken: null,
+          isAuthenticated: false,
+          isAuthInitializing: false,
+        });
       },
     }),
     {
@@ -48,6 +59,14 @@ export const useAuthStore = create<AuthState>()(
         user: state.user,
         isAuthenticated: state.isAuthenticated,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        if (state.isAuthenticated && !state.accessToken) {
+          state.setAuthInitializing(true);
+        } else {
+          state.setAuthInitializing(false);
+        }
+      },
     }
   )
 );

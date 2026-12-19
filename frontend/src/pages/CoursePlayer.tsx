@@ -46,7 +46,7 @@ export function CoursePlayer() {
   const queryLessonId = searchParams.get('lessonId');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
 
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -72,7 +72,7 @@ export function CoursePlayer() {
   const { data: enrollmentData } = useQuery({
     queryKey: ['player-enrollment', course?._id],
     queryFn: () => enrollmentService.checkEnrollment(course!._id),
-    enabled: !!course?._id && isAuthenticated,
+    enabled: !!course?._id && isAuthenticated && !!accessToken,
   });
 
   const isEnrolled = Boolean(
@@ -83,7 +83,7 @@ export function CoursePlayer() {
   const { data: progressData } = useQuery({
     queryKey: ['player-progress', course?._id],
     queryFn: () => enrollmentService.getCourseProgress(course!._id),
-    enabled: !!course?._id && isAuthenticated && isEnrolled,
+    enabled: !!course?._id && isAuthenticated && !!accessToken && isEnrolled,
   });
 
   const progress = (progressData as any)?.data;
@@ -138,18 +138,22 @@ export function CoursePlayer() {
 
   // Nếu chưa đăng nhập và bài học đang chọn không phải là bài học xem thử công khai (isPreview), chuyển về trang login
   useEffect(() => {
-    if (!isLoadingSyllabus && allLessons.length > 0 && !isAuthenticated) {
+    if (!isAuthInitializing && !isLoadingSyllabus && allLessons.length > 0 && !isAuthenticated) {
       if (!currentLesson || !currentLesson.isPreview) {
         navigate('/login');
       }
     }
-  }, [isAuthenticated, isLoadingSyllabus, allLessons, currentLesson, navigate]);
+  }, [isAuthInitializing, isAuthenticated, isLoadingSyllabus, allLessons, currentLesson, navigate]);
 
   // 7. Lấy nội dung chi tiết Quiz nếu bài học là loại quiz
   const { data: quizData, isLoading: isLoadingQuiz } = useQuery({
     queryKey: ['lesson-quiz', currentLesson?._id],
     queryFn: () => quizService.getQuiz(currentLesson!._id),
-    enabled: currentLesson?.type === 'quiz' && !!currentLesson?._id,
+    enabled:
+      currentLesson?.type === 'quiz' &&
+      !!currentLesson?._id &&
+      !isAuthInitializing &&
+      (!isAuthenticated || !!accessToken),
   });
 
   // Reset câu trả lời khi đổi bài học
