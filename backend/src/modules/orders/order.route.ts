@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { OrderController } from './order.controller';
 import { protect } from '../../middleware/auth.middleware';
 
-const router = Router();
+const router: Router = Router();
 
 // Strategy Pattern unified payment routes
 router.post('/create-payment', protect, OrderController.createPayment);

@@ -8,7 +8,12 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Header } from '@/components/Header';
-import { payoutService, type BankInfo } from '@/services/payout.service';
+import { InstructorSubNav } from '@/components/InstructorSubNav';
+import { instructorService } from '@/services/instructor.service';
+import { payoutService, type BankInfo, type PayoutItem } from '@/services/payout.service';
+import { formatCourseDuration } from '@/utils/duration';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -24,7 +29,10 @@ import {
   PieChart,
   History,
   X,
-  AlertCircle
+  AlertCircle,
+  Ban,
+  BarChart3,
+  ReceiptText
 } from 'lucide-react';
 
 const POPULAR_BANKS = [
@@ -42,10 +50,36 @@ const POPULAR_BANKS = [
   'Agribank (Nông nghiệp & PTNT)',
 ];
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `payout-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getCourseStatusBadge(status: string) {
+  switch (status) {
+    case 'published':
+      return { label: 'Đang mở bán', cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200' };
+    case 'pending_review':
+      return { label: 'Chờ phê duyệt', cls: 'bg-amber-50 text-amber-800 border border-amber-200' };
+    case 'rejected':
+      return { label: 'Bị từ chối', cls: 'bg-red-50 text-red-700 border border-red-200' };
+    case 'archived':
+      return { label: 'Đã lưu trữ', cls: 'bg-purple-50 text-purple-700 border border-purple-200' };
+    default:
+      return { label: 'Bản nháp', cls: 'bg-slate-100 text-slate-600 border border-slate-200' };
+  }
+}
+
 export function InstructorRevenue() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'payouts' | 'courses'>('payouts');
+  const [activeTab, setActiveTab] = useState<'payouts' | 'courses' | 'analytics' | 'transactions'>('payouts');
+  const [txPage, setTxPage] = useState(1);
+  const [txCourseFilter, setTxCourseFilter] = useState('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [payoutIdempotencyKey, setPayoutIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+  const [cancelTarget, setCancelTarget] = useState<PayoutItem | null>(null);
 
   // Form State Rút tiền
   const [withdrawAmount, setWithdrawAmount] = useState<number | string>('');
@@ -56,29 +90,66 @@ export function InstructorRevenue() {
   const [branch, setBranch] = useState('');
   const [formError, setFormError] = useState('');
 
-  // Lấy dữ liệu báo cáo doanh thu & lịch sử rút tiền (Tự động đồng bộ mỗi 3 giây)
+  // Lấy dữ liệu báo cáo doanh thu & lịch sử rút tiền (chu kỳ 30s tránh lỗi 429)
   const { data: analytics, isLoading } = useQuery({
     queryKey: ['instructor-revenue-analytics'],
     queryFn: () => payoutService.getInstructorRevenueAnalytics(),
-    refetchInterval: 3000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
+  });
+
+  // Lấy dữ liệu Phân tích học tập (Learning Analytics)
+  const { data: learningAnalytics, isLoading: isLoadingLearning } = useQuery({
+    queryKey: ['instructor-learning-analytics'],
+    queryFn: () => instructorService.getLearningAnalytics(),
+    enabled: activeTab === 'analytics',
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false,
+  });
+
+  // Lấy dữ liệu Sao kê đơn hàng trả phí (phân trang)
+  const { data: txData, isLoading: isLoadingTx } = useQuery({
+    queryKey: ['instructor-transactions', txPage, txCourseFilter],
+    queryFn: () =>
+      payoutService.getInstructorTransactions({
+        page: txPage,
+        limit: 20,
+        courseId: txCourseFilter,
+      }),
+    enabled: activeTab === 'transactions',
   });
 
   // Mutation gửi yêu cầu rút tiền
   const requestPayoutMutation = useMutation({
     mutationFn: (payload: { amount: number; bankInfo: BankInfo }) =>
-      payoutService.requestPayout(payload),
+      payoutService.requestPayout(payload, payoutIdempotencyKey),
     onSuccess: (res) => {
-      alert(res.message || 'Tạo yêu cầu rút tiền thành công!');
+      toast.success(res.message || 'Tạo yêu cầu rút tiền thành công!');
       setIsModalOpen(false);
       setWithdrawAmount('');
       setAccountNumber('');
       setAccountHolderName('');
       setBranch('');
       setFormError('');
+      setPayoutIdempotencyKey(generateIdempotencyKey());
       queryClient.invalidateQueries({ queryKey: ['instructor-revenue-analytics'] });
     },
     onError: (err: any) => {
-      setFormError(err?.response?.data?.error || err.message || 'Không thể tạo yêu cầu rút tiền.');
+      setFormError(parseErrorMessage(err) || 'Không thể tạo yêu cầu rút tiền.');
+    },
+  });
+
+  // Mutation hủy yêu cầu rút tiền đang pending
+  const cancelPayoutMutation = useMutation({
+    mutationFn: (payoutId: string) => payoutService.cancelPayout(payoutId),
+    onSuccess: (res) => {
+      setCancelTarget(null);
+      toast.success(res.message || 'Đã hủy yêu cầu rút tiền và hoàn lại số dư khả dụng.');
+      queryClient.invalidateQueries({ queryKey: ['instructor-revenue-analytics'] });
+    },
+    onError: (err: any) => {
+      setCancelTarget(null);
+      toast.error(parseErrorMessage(err) || 'Không thể hủy yêu cầu rút tiền.');
     },
   });
 
@@ -86,6 +157,7 @@ export function InstructorRevenue() {
 
   const handleOpenModal = () => {
     setFormError('');
+    setPayoutIdempotencyKey(generateIdempotencyKey());
     setIsModalOpen(true);
   };
 
@@ -136,6 +208,7 @@ export function InstructorRevenue() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
       <Header />
+      <InstructorSubNav />
 
       {/* ── Subheader ────────────────────────────────────────────────── */}
       <section className="bg-slate-900 text-white border-b border-slate-800 py-6 px-4">
@@ -232,7 +305,7 @@ export function InstructorRevenue() {
                     {(analytics?.totalGrossSales || 0).toLocaleString('vi-VN')} đ
                   </span>
                   <span className="text-[11px] text-slate-500 mt-1 block">
-                    Từ {analytics?.totalStudents || 0} lượt học viên đăng ký
+                    Từ {analytics?.totalStudents || 0} học viên duy nhất ({analytics?.totalEnrollments ?? analytics?.totalStudents ?? 0} lượt ghi danh)
                   </span>
                 </div>
               </div>
@@ -286,29 +359,53 @@ export function InstructorRevenue() {
 
             {/* ── Tabs Navigation ─────────────────────────────────────── */}
             <div className="space-y-4">
-              <div className="flex border-b border-slate-200 gap-6 text-xs sm:text-sm font-semibold">
+              <div className="flex border-b border-slate-200 gap-6 text-xs sm:text-sm font-semibold overflow-x-auto no-scrollbar">
                 <button
                   onClick={() => setActiveTab('payouts')}
-                  className={`pb-3 transition-colors flex items-center gap-2 ${
+                  className={`pb-3 transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'payouts'
                       ? 'text-blue-600 border-b-2 border-blue-600'
                       : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
                   <History className="w-4 h-4" />
-                  Lịch sử yêu cầu rút tiền ({analytics?.payoutsHistory?.length || 0})
+                  Lịch sử rút tiền ({analytics?.payoutsHistory?.length || 0})
                 </button>
 
                 <button
                   onClick={() => setActiveTab('courses')}
-                  className={`pb-3 transition-colors flex items-center gap-2 ${
+                  className={`pb-3 transition-colors flex items-center gap-2 whitespace-nowrap ${
                     activeTab === 'courses'
                       ? 'text-blue-600 border-b-2 border-blue-600'
                       : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
                   <Layers className="w-4 h-4" />
-                  Chi tiết doanh thu theo khóa học ({analytics?.coursesBreakdown?.length || 0})
+                  Doanh thu theo khóa học ({analytics?.coursesBreakdown?.length || 0})
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('analytics')}
+                  className={`pb-3 transition-colors flex items-center gap-2 whitespace-nowrap ${
+                    activeTab === 'analytics'
+                      ? 'text-blue-600 border-b-2 border-blue-600'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  Phân tích học tập
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('transactions')}
+                  className={`pb-3 transition-colors flex items-center gap-2 whitespace-nowrap ${
+                    activeTab === 'transactions'
+                      ? 'text-blue-600 border-b-2 border-blue-600'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <ReceiptText className="w-4 h-4" />
+                  Sao kê đơn hàng
                 </button>
               </div>
 
@@ -330,6 +427,7 @@ export function InstructorRevenue() {
                             <th className="py-3 px-4">Tài khoản thụ hưởng</th>
                             <th className="py-3 px-4">Trạng thái</th>
                             <th className="py-3 px-4">Ghi chú / Mã giao dịch</th>
+                            <th className="py-3 px-4 text-right">Hành động</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -362,6 +460,10 @@ export function InstructorRevenue() {
                                   <span className="inline-flex items-center gap-1 text-[11px] bg-red-50 text-red-700 font-bold px-2.5 py-1 rounded-full border border-red-200">
                                     <XCircle className="w-3 h-3 text-red-600" /> Bị từ chối
                                   </span>
+                                ) : payout.status === 'cancelled' ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-600 font-bold px-2.5 py-1 rounded-full border border-slate-200">
+                                    <Ban className="w-3 h-3 text-slate-500" /> Đã hủy
+                                  </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 text-[11px] bg-amber-50 text-amber-800 font-bold px-2.5 py-1 rounded-full border border-amber-200">
                                     <Clock className="w-3 h-3 text-amber-600" /> Chờ xử lý
@@ -370,6 +472,22 @@ export function InstructorRevenue() {
                               </td>
                               <td className="py-3.5 px-4 text-xs text-slate-600">
                                 {payout.adminNote || '—'}
+                              </td>
+                              <td className="py-3.5 px-4 text-right">
+                                {payout.status === 'pending' ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setCancelTarget(payout)}
+                                    disabled={cancelPayoutMutation.isPending}
+                                    className="border-red-200 text-red-600 hover:bg-red-50 rounded-lg h-7 px-2.5 text-xs font-semibold"
+                                  >
+                                    Hủy yêu cầu
+                                  </Button>
+                                ) : (
+                                  <span className="text-xs text-slate-400">—</span>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -401,32 +519,250 @@ export function InstructorRevenue() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {analytics.coursesBreakdown.map((item) => (
-                            <tr key={item.courseId} className="hover:bg-slate-50/70 transition-colors">
-                              <td className="py-3.5 px-4">
-                                <div className="font-bold text-slate-900">{item.title}</div>
-                                <span className={`text-[10px] px-2 py-0.2 rounded-full font-semibold ${
-                                  item.status === 'published' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
-                                }`}>
-                                  {item.status === 'published' ? 'Đang mở bán' : 'Bản nháp / Tạm ẩn'}
-                                </span>
-                              </td>
-                              <td className="py-3.5 px-4 font-semibold text-slate-700">
-                                {item.isFree ? 'Miễn phí' : `${item.price.toLocaleString('vi-VN')} đ`}
-                              </td>
-                              <td className="py-3.5 px-4 text-slate-700 font-semibold">
-                                {item.studentCount} học viên
-                              </td>
-                              <td className="py-3.5 px-4 text-slate-900 font-bold">
-                                {item.grossRevenue.toLocaleString('vi-VN')} đ
-                              </td>
-                              <td className="py-3.5 px-4 text-right font-black text-emerald-600">
-                                {item.instructorEarnings.toLocaleString('vi-VN')} đ
-                              </td>
-                            </tr>
-                          ))}
+                          {analytics.coursesBreakdown.map((item) => {
+                            const badge = getCourseStatusBadge(item.status);
+                            return (
+                              <tr key={item.courseId} className="hover:bg-slate-50/70 transition-colors">
+                                <td className="py-3.5 px-4">
+                                  <div className="font-bold text-slate-900">{item.title}</div>
+                                  <span className={`inline-block mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-semibold ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 font-semibold text-slate-700">
+                                  {item.isFree || Number(item.price || 0) === 0 ? 'Miễn phí' : `${item.price.toLocaleString('vi-VN')} đ`}
+                                </td>
+                                <td className="py-3.5 px-4 text-slate-700 font-semibold">
+                                  {item.studentCount} lượt ghi danh
+                                </td>
+                                <td className="py-3.5 px-4 text-slate-900 font-bold">
+                                  {item.grossRevenue.toLocaleString('vi-VN')} đ
+                                </td>
+                                <td className="py-3.5 px-4 text-right font-black text-emerald-600">
+                                  {item.instructorEarnings.toLocaleString('vi-VN')} đ
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ── TAB 3: Phân tích học tập (Learning Analytics) ──────── */}
+              {activeTab === 'analytics' && (
+                <div className="space-y-4">
+                  {isLoadingLearning ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
+                      <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <p className="text-xs text-slate-500 mt-3">Đang tải dữ liệu phân tích học tập...</p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                          <span className="text-[11px] font-semibold text-slate-500">Tỷ lệ hoàn thành khóa</span>
+                          <div className="text-xl font-bold text-emerald-600 mt-1">
+                            {learningAnalytics?.summary?.completionRate || 0}%
+                          </div>
+                          <span className="text-[11px] text-slate-400">
+                            {learningAnalytics?.summary?.completedStudents || 0} / {learningAnalytics?.summary?.totalEnrollments || 0} lượt
+                          </span>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                          <span className="text-[11px] font-semibold text-slate-500">Học viên đang học</span>
+                          <div className="text-xl font-bold text-blue-600 mt-1">
+                            {learningAnalytics?.summary?.activeStudents || 0}
+                          </div>
+                          <span className="text-[11px] text-slate-400">Trạng thái active</span>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                          <span className="text-[11px] font-semibold text-slate-500">Lượt làm bài Quiz</span>
+                          <div className="text-xl font-bold text-slate-900 mt-1">
+                            {learningAnalytics?.summary?.quizAttemptsCount || 0}
+                          </div>
+                          <span className="text-[11px] text-slate-400">
+                            Điểm TB: {learningAnalytics?.summary?.avgQuizScore || 0}%
+                          </span>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4">
+                          <span className="text-[11px] font-semibold text-slate-500">Tỷ lệ vượt qua Quiz</span>
+                          <div className="text-xl font-bold text-amber-600 mt-1">
+                            {learningAnalytics?.summary?.quizPassRate || 0}%
+                          </div>
+                          <span className="text-[11px] text-slate-400">Đạt chuẩn qua môn</span>
+                        </div>
+                      </div>
+
+                      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                        {(!learningAnalytics?.courses || learningAnalytics.courses.length === 0) ? (
+                          <div className="p-10 text-center text-xs text-slate-400">
+                            Chưa có dữ liệu học tập cho các khóa học của bạn.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs sm:text-sm">
+                              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px] tracking-wider">
+                                <tr>
+                                  <th className="py-3 px-4">Khóa học</th>
+                                  <th className="py-3 px-4">Đang học / Hoàn thành</th>
+                                  <th className="py-3 px-4">Tỷ lệ hoàn thành</th>
+                                  <th className="py-3 px-4">Lượt Quiz</th>
+                                  <th className="py-3 px-4">Điểm TB Quiz</th>
+                                  <th className="py-3 px-4 text-right">Tỷ lệ đạt Quiz</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {learningAnalytics.courses.map((item) => (
+                                  <tr key={item.courseId} className="hover:bg-slate-50/70">
+                                    <td className="py-3.5 px-4">
+                                      <div className="font-bold text-slate-900">{item.title}</div>
+                                      <span className="text-[11px] text-slate-400">
+                                        {item.totalLessons} bài giảng
+                                        {item.totalDuration > 0 ? ` • ${formatCourseDuration(item.totalDuration)}` : ''}
+                                      </span>
+                                    </td>
+                                    <td className="py-3.5 px-4 text-slate-700 font-semibold">
+                                      {item.activeStudents} / <span className="text-emerald-600">{item.completedStudents}</span>
+                                    </td>
+                                    <td className="py-3.5 px-4 font-bold text-emerald-700">
+                                      {item.completionRate}%
+                                    </td>
+                                    <td className="py-3.5 px-4 font-semibold text-slate-700">
+                                      {item.quizAttemptsCount}
+                                    </td>
+                                    <td className="py-3.5 px-4 font-semibold text-blue-700">
+                                      {item.avgQuizScore}%
+                                    </td>
+                                    <td className="py-3.5 px-4 text-right font-bold text-amber-700">
+                                      {item.quizPassRate}%
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* ── TAB 4: Sao kê đơn hàng trả phí ────────────────────── */}
+              {activeTab === 'transactions' && (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-4">
+                    <div className="text-xs text-slate-600 space-y-0.5">
+                      <div>
+                        Tổng giao dịch trả phí: <strong className="text-slate-900">{txData?.summary?.totalTransactions || 0}</strong>
+                      </div>
+                      <div>
+                        Tổng thực nhận (80%):{' '}
+                        <strong className="text-emerald-700">
+                          {(txData?.summary?.totalInstructorEarned || 0).toLocaleString('vi-VN')} đ
+                        </strong>{' '}
+                        / Tổng bán:{' '}
+                        <strong className="text-slate-900">
+                          {(txData?.summary?.totalGross || 0).toLocaleString('vi-VN')} đ
+                        </strong>
+                      </div>
+                    </div>
+
+                    <select
+                      value={txCourseFilter}
+                      onChange={(e) => {
+                        setTxCourseFilter(e.target.value);
+                        setTxPage(1);
+                      }}
+                      className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700"
+                    >
+                      <option value="all">Tất cả khóa học</option>
+                      {(txData?.courses || analytics?.coursesBreakdown || []).map((c: any) => (
+                        <option key={c._id || c.courseId} value={c._id || c.courseId}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                    {isLoadingTx ? (
+                      <div className="p-12 text-center">
+                        <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                      </div>
+                    ) : (!txData?.transactions || txData.transactions.length === 0) ? (
+                      <div className="p-12 text-center text-xs text-slate-400">
+                        Chưa có giao dịch mua khóa học trả phí nào.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px] tracking-wider">
+                            <tr>
+                              <th className="py-3 px-4">Ngày ghi danh</th>
+                              <th className="py-3 px-4">Học viên</th>
+                              <th className="py-3 px-4">Khóa học</th>
+                              <th className="py-3 px-4">Giá bán (100%)</th>
+                              <th className="py-3 px-4">Phí nền tảng (20%)</th>
+                              <th className="py-3 px-4 text-right">Thực nhận (80%)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {txData.transactions.map((tx) => (
+                              <tr key={tx._id} className="hover:bg-slate-50/70">
+                                <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                                  {new Date(tx.enrolledAt).toLocaleString('vi-VN')}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <div className="font-semibold text-slate-900">{tx.studentName}</div>
+                                  <div className="text-[11px] text-slate-400">{tx.studentEmail}</div>
+                                </td>
+                                <td className="py-3 px-4 font-semibold text-slate-800">
+                                  {tx.courseTitle}
+                                </td>
+                                <td className="py-3 px-4 font-semibold text-slate-700">
+                                  {tx.grossAmount.toLocaleString('vi-VN')} đ
+                                </td>
+                                <td className="py-3 px-4 text-slate-500">
+                                  -{tx.platformFee.toLocaleString('vi-VN')} đ
+                                </td>
+                                <td className="py-3 px-4 text-right font-bold text-emerald-600">
+                                  +{tx.instructorEarned.toLocaleString('vi-VN')} đ
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {txData && txData.pagination.totalPages > 1 && (
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={txPage <= 1}
+                        onClick={() => setTxPage((p) => Math.max(1, p - 1))}
+                        className="rounded-xl text-xs"
+                      >
+                        Trang trước
+                      </Button>
+                      <span className="text-xs text-slate-600 font-medium px-2">
+                        Trang {txData.pagination.page} / {txData.pagination.totalPages}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={txPage >= txData.pagination.totalPages}
+                        onClick={() => setTxPage((p) => Math.min(txData.pagination.totalPages, p + 1))}
+                        className="rounded-xl text-xs"
+                      >
+                        Trang sau
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -587,6 +923,43 @@ export function InstructorRevenue() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* ── MODAL XÁC NHẬN HỦY YÊU CẦU RÚT TIỀN ───────────────────────── */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 relative space-y-4">
+            <button
+              onClick={() => setCancelTarget(null)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 p-1 rounded-full hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <h3 className="text-base font-bold text-slate-900">Hủy yêu cầu rút tiền</h3>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Bạn có chắc chắn muốn hủy yêu cầu rút{' '}
+              <strong>{cancelTarget.amount.toLocaleString('vi-VN')} đ</strong> về tài khoản{' '}
+              <strong>{cancelTarget.bankInfo.bankName}</strong>? Số tiền sẽ được hoàn trả ngay vào số dư khả dụng của bạn.
+            </p>
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setCancelTarget(null)}
+                className="rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Đóng
+              </Button>
+              <Button
+                type="button"
+                disabled={cancelPayoutMutation.isPending}
+                onClick={() => cancelPayoutMutation.mutate(cancelTarget._id)}
+                className="bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-semibold px-5"
+              >
+                {cancelPayoutMutation.isPending ? 'Đang hủy...' : 'Xác nhận hủy yêu cầu'}
+              </Button>
+            </div>
           </div>
         </div>
       )}

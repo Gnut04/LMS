@@ -263,6 +263,62 @@ export function getMimeType(filePath: string): string {
 }
 
 /**
+ * Kiểm tra cấu hình Cloudflare R2 có đầy đủ hay không (đọc động từ env để hỗ trợ dev/test)
+ */
+export const isR2Configured = (): boolean => {
+  const accountId = process.env.R2_ACCOUNT_ID?.replace(/"/g, '').trim() || R2_ACCOUNT_ID;
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.replace(/"/g, '').trim() || R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.replace(/"/g, '').trim() || R2_SECRET_ACCESS_KEY;
+  return Boolean(accountId && accessKeyId && secretAccessKey);
+};
+
+/**
+ * Generate a Pre-signed URL for direct frontend video upload to Cloudflare R2 (up to 2GB).
+ * Falls back to { mode: 'local' } when R2 credentials are not configured in dev/test.
+ */
+export const generateVideoPresignedUploadUrl = async (params: {
+  fileName: string;
+  contentType: string;
+  courseId?: string;
+}): Promise<
+  | {
+      mode: 'r2';
+      presignedUrl: string;
+      fileKey: string;
+      canonicalUrl: string;
+      expiresIn: number;
+    }
+  | { mode: 'local' }
+> => {
+  if (!isR2Configured()) {
+    return { mode: 'local' };
+  }
+
+  const timestamp = Date.now();
+  const safeExt = path.extname(params.fileName || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.mp4';
+  const randomId = crypto.randomUUID();
+  const prefix = params.courseId ? `videos/${params.courseId}` : 'videos';
+  const fileKey = `${prefix}/${timestamp}-${randomId}${safeExt}`;
+  const expiresIn = 3600; // 60 phút cho file lớn (500MB - 2GB)
+
+  const command = new PutObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: fileKey,
+    ContentType: params.contentType,
+  });
+
+  const presignedUrl = await getSignedUrl(s3Client, command, { expiresIn });
+
+  return {
+    mode: 'r2',
+    presignedUrl,
+    fileKey,
+    canonicalUrl: `/api/v1/media/${fileKey}`,
+    expiresIn,
+  };
+};
+
+/**
  * Generate a Pre-signed URL for direct frontend upload to Cloudflare R2
  */
 export const generateUploadUrl = async (
@@ -293,31 +349,67 @@ export const generateUploadUrl = async (
 export const extractFileKeyFromUrl = (url?: string): string | null => {
   if (!url || typeof url !== 'string') return null;
 
+  // Cắt bỏ hoàn toàn query string (?token=...) và hash (#...) trước khi phân tích fileKey
+  const cleanUrl = url.split('#')[0].split('?')[0].trim();
+  if (!cleanUrl) return null;
+
   // Trường hợp endpoint streaming nội bộ: /api/v1/media/...
   const mediaPrefix = '/api/v1/media/';
-  const mediaIndex = url.indexOf(mediaPrefix);
+  const mediaIndex = cleanUrl.indexOf(mediaPrefix);
   if (mediaIndex !== -1) {
-    return url.substring(mediaIndex + mediaPrefix.length).trim();
+    const key = cleanUrl.substring(mediaIndex + mediaPrefix.length).replace(/^\/+/, '').trim();
+    return key || null;
   }
 
   // Trường hợp custom R2 domain
-  if (R2_PUBLIC_DOMAIN && url.startsWith(R2_PUBLIC_DOMAIN)) {
-    return url.replace(R2_PUBLIC_DOMAIN, '').replace(/^\/+/, '').trim();
+  if (R2_PUBLIC_DOMAIN && cleanUrl.startsWith(R2_PUBLIC_DOMAIN)) {
+    const key = cleanUrl.replace(R2_PUBLIC_DOMAIN, '').replace(/^\/+/, '').trim();
+    return key || null;
   }
 
   // Trường hợp URL trực tiếp R2 cloudflarestorage.com
   const r2Domain = `.r2.cloudflarestorage.com/${R2_BUCKET_NAME}/`;
-  const r2Index = url.indexOf(r2Domain);
+  const r2Index = cleanUrl.indexOf(r2Domain);
   if (r2Index !== -1) {
-    return url.substring(r2Index + r2Domain.length).trim();
+    const key = cleanUrl.substring(r2Index + r2Domain.length).replace(/^\/+/, '').trim();
+    return key || null;
   }
 
-  // Nếu lưu dạng key thuần (e.g. videos/... hoặc uploads/...)
-  if (url.startsWith('videos/') || url.startsWith('uploads/') || url.startsWith('courses/') || url.startsWith('documents/')) {
-    return url;
+  // Nếu lưu dạng key thuần (e.g. videos/..., courses/..., documents/..., thumbnails/..., avatars/...)
+  if (
+    cleanUrl.startsWith('videos/') ||
+    cleanUrl.startsWith('uploads/') ||
+    cleanUrl.startsWith('courses/') ||
+    cleanUrl.startsWith('documents/') ||
+    cleanUrl.startsWith('thumbnails/') ||
+    cleanUrl.startsWith('avatars/') ||
+    cleanUrl.startsWith('media/')
+  ) {
+    return cleanUrl;
   }
 
   return null;
+};
+
+/**
+ * Chuẩn hóa URL media nội bộ (loại bỏ ?token=... tạm thời trước khi lưu vào Database)
+ * Giữ nguyên link bên ngoài (YouTube, Vimeo, Unsplash...)
+ */
+export const normalizeInternalMediaUrl = (url?: string): string | undefined => {
+  if (url === undefined || url === null) return url as undefined;
+  if (typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+
+  const extractedKey = extractFileKeyFromUrl(trimmed);
+  if (!extractedKey) {
+    return trimmed;
+  }
+
+  if (trimmed.includes('/api/v1/media/')) {
+    return `/api/v1/media/${extractedKey}`;
+  }
+  return extractedKey;
 };
 
 /**

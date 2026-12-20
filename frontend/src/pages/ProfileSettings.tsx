@@ -148,6 +148,29 @@ export function ProfileSettings() {
     },
   });
 
+  // Mutation Đăng ký / Gửi duyệt lại hồ sơ Giảng viên
+  const applyInstructorMutation = useMutation({
+    mutationFn: () =>
+      userService.applyInstructor({
+        bio: bio.trim() || undefined,
+        phone: phone.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      toast.success(res.message || 'Đã gửi hồ sơ xét duyệt Giảng viên thành công!');
+      if (authUser) {
+        setAuthUser({
+          ...authUser,
+          instructorStatus: 'pending',
+          instructorRejectionReason: null,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+    },
+    onError: (err: any) => {
+      toast.error(parseErrorMessage(err) || 'Không thể gửi hồ sơ đăng ký Giảng viên');
+    },
+  });
+
   // Mutation Đổi mật khẩu
   const changePasswordMutation = useMutation({
     mutationFn: (payload: ChangePasswordPayload) => userService.changePassword(payload),
@@ -533,7 +556,34 @@ export function ProfileSettings() {
                   </div>
 
                   {/* Submit Button */}
-                  <div className="pt-4 border-t border-slate-100 flex justify-end">
+                  <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    {userData?.role === 'student' && (userData.instructorStatus === 'none' || userData.instructorStatus === 'rejected' || !userData.instructorStatus) ? (
+                      <div className="flex-1 min-w-[240px] space-y-2">
+                        {userData.instructorStatus === 'rejected' && userData.instructorRejectionReason && (
+                          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
+                            <strong>Lý do từ chối hồ sơ Giảng viên:</strong> {userData.instructorRejectionReason}
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={applyInstructorMutation.isPending}
+                          onClick={() => applyInstructorMutation.mutate()}
+                          className="border-blue-200 text-blue-700 hover:bg-blue-50 rounded-xl text-xs font-semibold"
+                        >
+                          {applyInstructorMutation.isPending
+                            ? 'Đang gửi...'
+                            : userData.instructorStatus === 'rejected'
+                            ? 'Cập nhật hồ sơ & Gửi duyệt lại Giảng viên'
+                            : 'Đăng ký trở thành Giảng viên'}
+                        </Button>
+                      </div>
+                    ) : userData?.role === 'student' && userData.instructorStatus === 'pending' ? (
+                      <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl">
+                        Hồ sơ Giảng viên đang chờ Ban Quản trị xét duyệt
+                      </span>
+                    ) : <div />}
+
                     <Button
                       type="submit"
                       disabled={updateProfileMutation.isPending}

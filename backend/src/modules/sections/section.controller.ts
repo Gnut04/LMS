@@ -24,9 +24,25 @@ export class SectionController {
     }
   }
 
+  static async reorder(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await SectionService.reorderCurriculum(
+        req.params.courseId as string,
+        req.body
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const section = await SectionService.updateSection(req.params.id as string, req.body);
+      const section = await SectionService.updateSection(
+        req.params.id as string,
+        req.body,
+        req.params.courseId as string | undefined
+      );
       res.status(200).json({ success: true, data: section });
     } catch (error) {
       next(error);
@@ -35,7 +51,10 @@ export class SectionController {
 
   static async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      await SectionService.deleteSection(req.params.id as string);
+      await SectionService.deleteSection(
+        req.params.id as string,
+        req.params.courseId as string | undefined
+      );
       res.status(200).json({ success: true, message: 'Section deleted successfully' });
     } catch (error) {
       next(error);

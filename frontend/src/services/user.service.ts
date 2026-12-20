@@ -21,6 +21,7 @@ export interface UserProfileResponse {
     email: string;
     role: string;
     instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+    instructorRejectionReason?: string | null;
     status: string;
     emailVerified: boolean;
     fullName: string;
@@ -47,6 +48,31 @@ export interface UpdateProfilePayload {
 export interface ChangePasswordPayload {
   currentPassword: string;
   newPassword: string;
+}
+
+export interface InstructorSearchItem {
+  id: string;
+  fullName: string;
+  profile: {
+    firstName: string;
+    lastName: string;
+    avatar: string | null;
+    bio: string;
+  };
+  publishedCoursesCount: number;
+  totalStudents: number;
+  totalRatings: number;
+  averageRating: number;
+}
+
+export interface SearchInstructorsResponse {
+  instructors: InstructorSearchItem[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
 }
 
 export const userService = {
@@ -98,5 +124,37 @@ export const userService = {
       `/users/${userId}/public-profile`
     );
     return res.data;
+  },
+
+  /**
+   * Tìm kiếm danh sách Giảng viên công khai (hỗ trợ tiếng Việt không dấu, phân trang, sắp xếp)
+   */
+  searchInstructors: async (params?: {
+    q?: string;
+    page?: number;
+    limit?: number;
+    sort?: 'popular' | 'rating' | 'courses';
+  }): Promise<SearchInstructorsResponse> => {
+    const search = new URLSearchParams();
+    if (params?.q && params.q.trim()) search.set('q', params.q.trim());
+    if (params?.page && params.page > 1) search.set('page', String(params.page));
+    if (params?.limit) search.set('limit', String(params.limit));
+    if (params?.sort) search.set('sort', params.sort);
+    const qs = search.toString();
+    const res = await apiClient.get<any, { success: boolean; data: SearchInstructorsResponse }>(
+      `/users/instructors${qs ? `?${qs}` : ''}`
+    );
+    return res.data;
+  },
+
+  /**
+   * Đăng ký hoặc gửi duyệt lại hồ sơ trở thành Giảng viên
+   */
+  applyInstructor: async (data: { bio?: string; phone?: string }) => {
+    const res = await apiClient.post<any, { success: boolean; message: string; data: any }>(
+      '/users/apply-instructor',
+      data
+    );
+    return res;
   },
 };

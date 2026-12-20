@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { EnrollmentController } from './enrollment.controller';
 import { protect } from '../../middleware/auth.middleware';
 
-const router = Router();
+const router: Router = Router();
 
 // Student only routes
 router.get('/my-courses', protect, EnrollmentController.getMyCourses);

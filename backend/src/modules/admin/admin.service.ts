@@ -472,7 +472,7 @@ export class AdminService {
     const skip = (Number(page) - 1) * Number(limit);
     const total = await User.countDocuments(filter);
     const users = await User.find(filter)
-      .select('email profile instructorStatus createdAt role status')
+      .select('email profile instructorStatus instructorRejectionReason createdAt role status')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(Number(limit))
@@ -502,6 +502,7 @@ export class AdminService {
 
     targetUser.role = 'instructor';
     targetUser.instructorStatus = 'approved';
+    targetUser.instructorRejectionReason = null;
     await targetUser.save();
 
     // Gửi thông báo trong hệ thống
@@ -528,14 +529,25 @@ export class AdminService {
    * Từ chối yêu cầu đăng ký Giảng viên
    */
   static async rejectInstructor(adminUserId: string, targetUserId: string, reason?: string) {
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+    if (!trimmedReason) {
+      const { Errors } = await import('../../common/errors/AppError');
+      throw Errors.badRequest('Vui lòng nhập lý do từ chối yêu cầu đăng ký Giảng viên.');
+    }
+
     const targetUser = await User.findById(targetUserId);
-    if (!targetUser) throw new Error('Không tìm thấy người dùng');
+    if (!targetUser) {
+      const { Errors } = await import('../../common/errors/AppError');
+      throw Errors.notFound('Không tìm thấy người dùng');
+    }
 
     if (targetUser.instructorStatus !== 'pending') {
-      throw new Error('Yêu cầu này không ở trạng thái chờ duyệt');
+      const { Errors } = await import('../../common/errors/AppError');
+      throw Errors.badRequest('Yêu cầu này không ở trạng thái chờ duyệt');
     }
 
     targetUser.instructorStatus = 'rejected';
+    targetUser.instructorRejectionReason = trimmedReason;
     // Giữ role student, không thay đổi
     await targetUser.save();
 
@@ -543,9 +555,7 @@ export class AdminService {
     await NotificationService.createNotification({
       userId: targetUser._id.toString(),
       title: 'Yêu cầu Giảng viên chưa được phê duyệt',
-      message: reason
-        ? `Yêu cầu đăng ký Giảng viên của bạn chưa được phê duyệt. Lý do: "${reason}".`
-        : 'Yêu cầu đăng ký Giảng viên của bạn chưa được phê duyệt. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.',
+      message: `Yêu cầu đăng ký Giảng viên của bạn chưa được phê duyệt. Lý do: "${trimmedReason}".`,
       type: 'system',
       link: '/profile',
     });
@@ -553,7 +563,7 @@ export class AdminService {
     // Gửi email thông báo
     const { EmailService } = await import('../../services/email.service');
     const displayName = targetUser.fullName || targetUser.email;
-    await EmailService.sendInstructorApprovalEmail(targetUser.email, displayName, false, reason);
+    await EmailService.sendInstructorApprovalEmail(targetUser.email, displayName, false, trimmedReason);
 
     return {
       success: true,

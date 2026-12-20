@@ -20,6 +20,24 @@ export class PayoutController {
   }
 
   /**
+   * Giảng viên: Xem sao kê đơn hàng trả phí (phân trang, lọc theo khóa học)
+   */
+  static async getInstructorTransactions(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const { page, limit, courseId } = req.query;
+      const data = await PayoutService.getInstructorTransactions(instructorId, {
+        page: Number(page) || 1,
+        limit: Number(limit) || 20,
+        courseId: courseId ? String(courseId) : undefined,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Giảng viên: Tạo yêu cầu rút tiền
    */
   static async requestPayout(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -34,6 +52,24 @@ export class PayoutController {
       res.status(201).json({
         success: true,
         message: 'Tạo yêu cầu rút tiền thành công. Ban Quản trị sẽ xử lý trong vòng 24-48 giờ.',
+        data: payout,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Giảng viên: Hủy yêu cầu rút tiền đang ở trạng thái pending
+   */
+  static async cancelPayout(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const { id } = req.params;
+      const payout = await PayoutService.cancelPayout(instructorId, id as string);
+      res.status(200).json({
+        success: true,
+        message: 'Đã hủy yêu cầu rút tiền và hoàn lại số dư khả dụng.',
         data: payout,
       });
     } catch (error) {

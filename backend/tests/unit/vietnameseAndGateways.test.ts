@@ -10,10 +10,29 @@ import { FreeGateway } from '../../src/services/payment/gateways/free.gateway';
 import { VietqrGateway } from '../../src/services/payment/gateways/vietqr.gateway';
 
 describe('Unit: Vietnamese Search Helpers & MoMo/VNPay Gateways', () => {
-  it('should build accent-insensitive Vietnamese search regex', () => {
-    const regex = buildVietnameseRegex('lap trinh');
-    expect(regex.test('Lập trình Web')).toBe(true);
-    expect(regex.test('Khóa học Thiết kế')).toBe(false);
+  it('should build bidirectional accent-insensitive Vietnamese search regex and guard against ReDoS / special characters', () => {
+    // 2-way Vietnamese accent matching
+    const asciiToAccented = buildVietnameseRegex('lap trinh');
+    expect(asciiToAccented.test('Lập trình Web')).toBe(true);
+    expect(asciiToAccented.test('Khóa học Thiết kế')).toBe(false);
+
+    const accentedToAscii = buildVietnameseRegex('Lập   Trình   Đồ Họa');
+    expect(accentedToAscii.test('lap trinh do hoa')).toBe(true);
+    expect(accentedToAscii.test('LẬP TRÌNH ĐỒ HỌA')).toBe(true);
+    // Multiple spaces collapsed into single \s+ (no \s+\s+ ReDoS)
+    expect(accentedToAscii.source).not.toContain('\\s+\\s+');
+
+    // Special regex characters safely escaped
+    expect(buildVietnameseRegex('c++').test('Lập trình C++ cơ bản')).toBe(true);
+    expect(buildVietnameseRegex('node.js (v20)').test('Node.js (v20) Masterclass')).toBe(true);
+    expect(buildVietnameseRegex('[test]').test('Unit [test] guide')).toBe(true);
+
+    // Overly long keyword (> 100 chars) safely truncated without throwing or hanging
+    const longInput = 'a'.repeat(500);
+    const start = Date.now();
+    const longRegex = buildVietnameseRegex(longInput);
+    expect(longRegex.test('a'.repeat(120))).toBe(true);
+    expect(Date.now() - start).toBeLessThan(200);
   });
 
   it('should build valid VNPay payment URL and verify VNPay return/IPN HMAC-SHA512 signature', async () => {

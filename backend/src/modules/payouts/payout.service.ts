@@ -73,8 +73,11 @@ export class PayoutService {
       };
     });
 
+    const uniqueStudents = new Set(enrollments.map((e) => e.userId.toString())).size;
+
     return {
-      totalStudents: enrollments.length,
+      totalStudents: uniqueStudents,
+      totalEnrollments: enrollments.length,
       totalGrossSales,
       instructorShareRate,
       platformFeeRate,
@@ -191,6 +194,46 @@ export class PayoutService {
   }
 
   /**
+   * Giảng viên tự hủy yêu cầu rút tiền đang ở trạng thái pending (Atomic release 1 lần)
+   */
+  static async cancelPayout(instructorId: string, payoutId: string) {
+    if (!payoutId || !/^[0-9a-fA-F]{24}$/.test(payoutId)) {
+      throw Errors.badRequest('Mã yêu cầu rút tiền không hợp lệ.');
+    }
+
+    const cancelled = await Payout.findOneAndUpdate(
+      { _id: payoutId, instructorId, status: 'pending' },
+      {
+        $set: {
+          status: 'cancelled',
+          adminNote: 'Giảng viên tự hủy yêu cầu rút tiền',
+          processedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+
+    if (!cancelled) {
+      const existing = await Payout.findById(payoutId).lean();
+      if (!existing) {
+        throw Errors.notFound('Yêu cầu rút tiền');
+      }
+      if (existing.instructorId.toString() !== instructorId) {
+        throw Errors.forbidden('Bạn không có quyền hủy yêu cầu rút tiền này.');
+      }
+      throw Errors.conflict('Chỉ có thể hủy yêu cầu rút tiền đang ở trạng thái chờ xử lý (pending).');
+    }
+
+    // Hoàn trả số dư giữ chỗ vào ví khả dụng đúng 1 lần duy nhất
+    await InstructorWallet.updateOne(
+      { instructorId: cancelled.instructorId, reservedBalance: { $gte: cancelled.amount } },
+      { $inc: { reservedBalance: -cancelled.amount } }
+    );
+
+    return cancelled;
+  }
+
+  /**
    * Admin: Lấy danh sách tất cả các yêu cầu rút tiền trên hệ thống
    */
   static async adminGetAllPayouts(status?: string) {
@@ -273,5 +316,118 @@ export class PayoutService {
     }
 
     return payout;
+  }
+
+  /**
+   * Sao kê giao dịch trả phí cho Giảng viên (truy vấn trực tiếp từ Enrollment price > 0 để khớp 100% số dư ví)
+   */
+  static async getInstructorTransactions(
+    instructorId: string,
+    query: { page?: number; limit?: number; courseId?: string }
+  ) {
+    const courses = await Course.find({ instructorId })
+      .select('_id title slug price')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const ownedCourseIds = courses.map((c) => c._id.toString());
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+
+    let targetCourseIds = ownedCourseIds;
+    if (query.courseId && query.courseId !== 'all') {
+      if (!ownedCourseIds.includes(query.courseId)) {
+        return {
+          transactions: [],
+          courses,
+          summary: {
+            totalTransactions: 0,
+            totalGross: 0,
+            totalPlatformFee: 0,
+            totalInstructorEarned: 0,
+          },
+          pagination: { total: 0, page, limit, totalPages: 0 },
+        };
+      }
+      targetCourseIds = [query.courseId];
+    }
+
+    if (targetCourseIds.length === 0) {
+      return {
+        transactions: [],
+        courses: [],
+        summary: {
+          totalTransactions: 0,
+          totalGross: 0,
+          totalPlatformFee: 0,
+          totalInstructorEarned: 0,
+        },
+        pagination: { total: 0, page, limit, totalPages: 0 },
+      };
+    }
+
+    const filter: any = {
+      courseId: { $in: targetCourseIds },
+      status: { $in: ['active', 'completed'] },
+      price: { $gt: 0 },
+    };
+
+    const skip = (page - 1) * limit;
+
+    const [enrollments, total, allMatchingPrices] = await Promise.all([
+      Enrollment.find(filter)
+        .populate('userId', 'email profile.firstName profile.lastName')
+        .populate('courseId', 'title slug')
+        .sort({ enrolledAt: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Enrollment.countDocuments(filter),
+      Enrollment.find(filter).select('price').lean(),
+    ]);
+
+    const totalGross = allMatchingPrices.reduce((sum, e) => sum + (e.price || 0), 0);
+    const totalInstructorEarned = Math.round(totalGross * 0.8);
+    const totalPlatformFee = totalGross - totalInstructorEarned;
+
+    const transactions = enrollments.map((e: any) => {
+      const grossAmount = e.price || 0;
+      const instructorEarned = Math.round(grossAmount * 0.8);
+      const platformFee = grossAmount - instructorEarned;
+      const studentFirst = e.userId?.profile?.firstName || '';
+      const studentLast = e.userId?.profile?.lastName || '';
+      const studentName = `${studentFirst} ${studentLast}`.trim() || e.userId?.email || 'Học viên';
+
+      return {
+        _id: e._id.toString(),
+        enrolledAt: e.enrolledAt || e.createdAt,
+        studentName,
+        studentEmail: e.userId?.email || '',
+        courseId: e.courseId?._id?.toString() || '',
+        courseTitle: e.courseId?.title || 'Khóa học',
+        courseSlug: e.courseId?.slug || '',
+        grossAmount,
+        platformFee,
+        instructorEarned,
+        status: e.status,
+      };
+    });
+
+    return {
+      transactions,
+      courses,
+      summary: {
+        totalTransactions: total,
+        totalGross,
+        totalPlatformFee,
+        totalInstructorEarned,
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
   }
 }

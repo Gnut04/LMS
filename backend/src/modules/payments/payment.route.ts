@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { OrderService } from '../orders/order.service';
 
-const router = Router();
+const router: Router = Router();
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '')

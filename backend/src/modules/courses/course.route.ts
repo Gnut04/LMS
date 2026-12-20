@@ -8,16 +8,23 @@ import { ROLES } from '@/common/constants/roles';
 // Import sub-routers once they are built
 import sectionRoutes from '../sections/section.route';
 import reviewRoutes from '../reviews/review.route';
+import { ReviewController } from '../reviews/review.controller';
 
-const router = Router();
+const router: Router = Router();
 
-// Public / Protected Optional routes
+// Public / Static routes (đặt TRƯỚC dynamic route /:slug)
 router.get('/', CourseController.search);
 router.get('/categories/list', CourseController.getCategories);
+
+// Instructor static routes (đặt TRƯỚC /:slug để không bị khớp nhầm)
+router.get('/instructor/my-courses', protect, authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN), CourseController.getMyInstructorCourses);
+router.get('/instructor/reviews', protect, authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN), ReviewController.getInstructorReviews);
+router.get('/instructor/analytics', protect, authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN), CourseController.getInstructorAnalytics);
+
+// Public / Protected Optional dynamic slug route
 router.get('/:slug', protectOptional, CourseController.getBySlug);
 
-// Instructor routes
-router.get('/instructor/my-courses', protect, authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN), CourseController.getMyInstructorCourses);
+// Instructor create route
 router.post('/', protect, authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN), CourseController.create);
 
 // Instructor routes (requires ownership)

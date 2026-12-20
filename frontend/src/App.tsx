@@ -24,6 +24,8 @@ const InstructorGuard = lazy(() => import('./components/InstructorGuard').then((
 const InstructorDashboard = lazy(() => import('./pages/instructor/InstructorDashboard').then((m) => ({ default: m.InstructorDashboard })));
 const CourseEditor = lazy(() => import('./pages/instructor/CourseEditor').then((m) => ({ default: m.CourseEditor })));
 const InstructorRevenue = lazy(() => import('./pages/instructor/InstructorRevenue').then((m) => ({ default: m.InstructorRevenue })));
+const InstructorQA = lazy(() => import('./pages/instructor/InstructorQA').then((m) => ({ default: m.InstructorQA })));
+const InstructorReviews = lazy(() => import('./pages/instructor/InstructorReviews').then((m) => ({ default: m.InstructorReviews })));
 const AdminLayout = lazy(() => import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout })));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
 const AdminCourses = lazy(() => import('./pages/admin/AdminCourses').then((m) => ({ default: m.AdminCourses })));
@@ -76,6 +78,8 @@ function App() {
                 <Route path="courses" element={<InstructorDashboard />} />
                 <Route path="courses/new" element={<CourseEditor />} />
                 <Route path="courses/:id/edit" element={<CourseEditor />} />
+                <Route path="qa" element={<InstructorQA />} />
+                <Route path="reviews" element={<InstructorReviews />} />
                 <Route path="revenue" element={<InstructorRevenue />} />
               </Route>
 

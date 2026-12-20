@@ -1,9 +1,16 @@
+import { Types } from 'mongoose';
 import { Section } from './section.model';
 import { Lesson } from '../lessons/lesson.model';
+import { LessonService } from '../lessons/lesson.service';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
+import { Quiz } from '../quizzes/quiz.model';
+import { QuizAttempt } from '../quizzes/quizAttempt.model';
+import { Discussion } from '../discussions/discussion.model';
+import { Progress } from '../progress/progress.model';
 import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
+import { Errors } from '../../common/errors/AppError';
 
 export class SectionService {
   static async getSectionsByCourseId(
@@ -30,11 +37,11 @@ export class SectionService {
           isEnrolled = Boolean(await Enrollment.exists({
             userId: user.userId,
             courseId: resolvedCourseId,
-            status: 'active',
+            status: { $in: ['active', 'completed'] },
           }));
         }
         if (!isOwner && !isAdmin && !isEnrolled) {
-          throw new Error('Khóa học này đang ở trạng thái nháp hoặc chưa được xuất bản');
+          throw Errors.forbidden('Khóa học này đang ở trạng thái nháp hoặc chưa được xuất bản');
         }
       }
     }
@@ -57,7 +64,7 @@ export class SectionService {
         const enrollment = await Enrollment.findOne({
           userId: user.userId,
           courseId: resolvedCourseId,
-          status: 'active',
+          status: { $in: ['active', 'completed'] },
         });
         if (enrollment) {
           hasFullAccess = true;
@@ -134,15 +141,20 @@ export class SectionService {
     return section;
   }
 
-  static async updateSection(sectionId: string, data: any) {
+  static async updateSection(sectionId: string, data: any, expectedCourseId?: string) {
     const allowedFields = ['title', 'description', 'order', 'isPublished'];
     const updateData: any = {};
     for (const key of allowedFields) {
       if (data[key] !== undefined) updateData[key] = data[key];
     }
 
-    const section = await Section.findByIdAndUpdate(sectionId, updateData, { new: true, runValidators: true });
-    if (!section) throw new Error('Section not found');
+    const query: any = { _id: sectionId };
+    if (expectedCourseId) {
+      query.courseId = expectedCourseId;
+    }
+
+    const section = await Section.findOneAndUpdate(query, updateData, { new: true, runValidators: true });
+    if (!section) throw Errors.notFound('Chương học');
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
     await Course.findOneAndUpdate(
@@ -153,12 +165,28 @@ export class SectionService {
     return section;
   }
 
-  static async deleteSection(sectionId: string) {
-    const section = await Section.findById(sectionId);
-    if (!section) throw new Error('Section not found');
+  static async deleteSection(sectionId: string, expectedCourseId?: string) {
+    const query: any = { _id: sectionId };
+    if (expectedCourseId) {
+      query.courseId = expectedCourseId;
+    }
 
-    // Lấy toàn bộ bài học thuộc chương để dọn dẹp file R2/Disk
-    const lessons = await Lesson.find({ sectionId });
+    const section = await Section.findOne(query);
+    if (!section) throw Errors.notFound('Chương học');
+
+    // Bảo vệ quyền lợi học viên đã ghi danh: chặn xóa cứng chương học khi khóa học đã có người mua
+    const enrolledCount = await Enrollment.countDocuments({
+      courseId: section.courseId,
+      status: { $in: ['active', 'completed'] },
+    });
+    if (enrolledCount > 0) {
+      throw Errors.conflict(
+        `Không thể xóa cứng chương học vì khóa học đang có ${enrolledCount} học viên ghi danh. Vui lòng giữ nguyên giáo trình để bảo vệ quyền học của học viên.`
+      );
+    }
+
+    // Lấy toàn bộ bài học thuộc chương để dọn dẹp file R2/Disk & bản ghi liên quan
+    const lessons = await Lesson.find({ sectionId: section._id });
     for (const les of lessons) {
       if (les.content?.videoUrl) {
         deleteFileFromR2(les.content.videoUrl).catch(console.error);
@@ -169,11 +197,22 @@ export class SectionService {
     }
 
     if (lessons.length > 0) {
-      await Course.findByIdAndUpdate(section.courseId, { $inc: { totalLessons: -lessons.length } });
-      await Lesson.deleteMany({ sectionId });
+      const lessonIds = lessons.map((l) => l._id);
+      const quizzes = await Quiz.find({ lessonId: { $in: lessonIds } }).select('_id').lean();
+      const quizIds = quizzes.map((q) => q._id);
+
+      await Promise.all([
+        quizIds.length > 0 ? QuizAttempt.deleteMany({ quizId: { $in: quizIds } }) : Promise.resolve(),
+        Quiz.deleteMany({ lessonId: { $in: lessonIds } }),
+        Discussion.deleteMany({ lessonId: { $in: lessonIds } }),
+        Progress.deleteMany({ lessonId: { $in: lessonIds } }),
+        Course.findByIdAndUpdate(section.courseId, { $inc: { totalLessons: -lessons.length } }),
+        Lesson.deleteMany({ sectionId: section._id }),
+      ]);
     }
 
-    await Section.findByIdAndDelete(sectionId);
+    await Section.findByIdAndDelete(section._id);
+    await LessonService.recalculateCourseTotalDuration(section.courseId);
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
     await Course.findOneAndUpdate(
@@ -182,5 +221,96 @@ export class SectionService {
     );
 
     return { success: true, message: 'Section deleted successfully' };
+  }
+
+  /**
+   * Sắp xếp lại thứ tự Chương và Bài học trong cùng một khóa học (Chống IDOR bằng filter courseId)
+   */
+  static async reorderCurriculum(
+    courseId: string,
+    payload: {
+      sections?: Array<{ id: string; order: number }>;
+      lessons?: Array<{ id: string; sectionId: string; order: number }>;
+    }
+  ) {
+    if (!courseId || !/^[0-9a-fA-F]{24}$/.test(courseId)) {
+      throw Errors.badRequest('Mã khóa học không hợp lệ');
+    }
+
+    const sectionsInput = Array.isArray(payload?.sections) ? payload.sections : [];
+    const lessonsInput = Array.isArray(payload?.lessons) ? payload.lessons : [];
+
+    if (sectionsInput.length === 0 && lessonsInput.length === 0) {
+      throw Errors.badRequest('Danh sách sắp xếp không được để trống');
+    }
+
+    const courseSections = await Section.find({ courseId }).select('_id').lean();
+    const validSectionIds = new Set(courseSections.map((s) => s._id.toString()));
+
+    for (const sec of sectionsInput) {
+      if (!sec?.id || !validSectionIds.has(String(sec.id))) {
+        throw Errors.forbidden('Phát hiện chương học không thuộc khóa học này');
+      }
+      if (!Number.isFinite(Number(sec.order)) || Number(sec.order) < 1) {
+        throw Errors.badRequest('Thứ tự chương học (order) không hợp lệ');
+      }
+    }
+
+    if (lessonsInput.length > 0) {
+      const incomingLessonIds: string[] = [];
+      for (const les of lessonsInput) {
+        if (!les?.id || !/^[0-9a-fA-F]{24}$/.test(String(les.id))) {
+          throw Errors.badRequest('Mã bài học không hợp lệ');
+        }
+        if (!les?.sectionId || !validSectionIds.has(String(les.sectionId))) {
+          throw Errors.forbidden('Chương đích của bài học không thuộc khóa học này');
+        }
+        if (!Number.isFinite(Number(les.order)) || Number(les.order) < 1) {
+          throw Errors.badRequest('Thứ tự bài học (order) không hợp lệ');
+        }
+        incomingLessonIds.push(String(les.id));
+      }
+
+      const uniqueLessonIds = Array.from(new Set(incomingLessonIds));
+      const matchedLessonsCount = await Lesson.countDocuments({
+        _id: { $in: uniqueLessonIds },
+        courseId,
+      });
+      if (matchedLessonsCount !== uniqueLessonIds.length) {
+        throw Errors.forbidden('Phát hiện bài học không thuộc khóa học này');
+      }
+    }
+
+    if (sectionsInput.length > 0) {
+      await Section.bulkWrite(
+        sectionsInput.map((sec) => ({
+          updateOne: {
+            filter: { _id: sec.id, courseId },
+            update: { $set: { order: Math.round(Number(sec.order)) } },
+          },
+        }))
+      );
+    }
+
+    if (lessonsInput.length > 0) {
+      await Lesson.bulkWrite(
+        lessonsInput.map((les) => ({
+          updateOne: {
+            filter: { _id: new Types.ObjectId(les.id), courseId: new Types.ObjectId(courseId) },
+            update: {
+              $set: {
+                sectionId: new Types.ObjectId(les.sectionId),
+                order: Math.round(Number(les.order)),
+              },
+            },
+          },
+        }))
+      );
+    }
+
+    return {
+      updatedSections: sectionsInput.length,
+      updatedLessons: lessonsInput.length,
+    };
   }
 }

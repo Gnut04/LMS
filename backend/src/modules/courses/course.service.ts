@@ -1,11 +1,18 @@
 import { Course } from './course.model';
 import { Category } from './category.model';
+import { User } from '../users/user.model';
 import { Section } from '../sections/section.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Enrollment } from '../enrollments/enrollment.model';
-import { generateUploadUrl, deleteFileFromR2 } from '../../utils/s3';
+import { Quiz } from '../quizzes/quiz.model';
+import { QuizAttempt } from '../quizzes/quizAttempt.model';
+import { Discussion } from '../discussions/discussion.model';
+import { Review } from '../reviews/review.model';
+import { Progress } from '../progress/progress.model';
+import { generateUploadUrl, deleteFileFromR2, normalizeInternalMediaUrl, extractFileKeyFromUrl } from '../../utils/s3';
 import { buildVietnameseRegex } from '../../utils/vietnamese';
 import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
 
 export class CourseService {
   /**
@@ -13,25 +20,97 @@ export class CourseService {
    * Supports pagination, category filter, level filter, and text search
    */
   static async searchCourses(query: any) {
-    const { 
-      q, 
-      category, 
-      level, 
+    const {
+      q,
+      category,
+      level,
       priceType,
-      page = 1, 
-      limit = 12,
-      sort = '-createdAt'
+      sort = '-createdAt',
     } = query;
+
+    const page = Math.max(1, Math.floor(Number(query?.page)) || 1);
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(query?.limit)) || 12));
 
     const filter: any = { status: 'published' }; // only show published courses to public
 
     if (typeof q === 'string' && q.trim()) {
-      const vRegex = buildVietnameseRegex(q);
-      filter.$or = [
+      const trimmedQ = q.trim();
+      const vRegex = buildVietnameseRegex(trimmedQ);
+      const safeSlug = trimmedQ
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 100);
+
+      // Tìm thêm các giảng viên hợp lệ có tên khớp từ khóa để trả về luôn khóa học của họ
+      const matchedInstructors = await User.aggregate([
+        {
+          $match: {
+            role: 'instructor',
+            status: 'active',
+            instructorStatus: { $nin: ['pending', 'rejected'] },
+            deletedAt: null,
+          },
+        },
+        {
+          $addFields: {
+            fullName: {
+              $trim: {
+                input: {
+                  $concat: [
+                    { $ifNull: ['$profile.firstName', ''] },
+                    ' ',
+                    { $ifNull: ['$profile.lastName', ''] },
+                  ],
+                },
+              },
+            },
+            reverseFullName: {
+              $trim: {
+                input: {
+                  $concat: [
+                    { $ifNull: ['$profile.lastName', ''] },
+                    ' ',
+                    { $ifNull: ['$profile.firstName', ''] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+        {
+          $match: {
+            $or: [
+              { fullName: { $regex: vRegex } },
+              { reverseFullName: { $regex: vRegex } },
+              { 'profile.firstName': { $regex: vRegex } },
+              { 'profile.lastName': { $regex: vRegex } },
+            ],
+          },
+        },
+        { $project: { _id: 1 } },
+        { $limit: 100 },
+      ]);
+
+      const orConditions: any[] = [
         { title: { $regex: vRegex } },
         { shortDescription: { $regex: vRegex } },
-        { slug: { $regex: q.trim().replace(/\s+/g, '-'), $options: 'i' } }
+        { description: { $regex: vRegex } },
       ];
+
+      if (safeSlug) {
+        orConditions.push({ slug: { $regex: safeSlug, $options: 'i' } });
+      }
+      if (matchedInstructors.length > 0) {
+        orConditions.push({
+          instructorId: { $in: matchedInstructors.map((i) => i._id) },
+        });
+      }
+
+      filter.$or = orConditions;
     }
     if (category && category !== 'all') {
       filter.categoryId = category;
@@ -54,13 +133,13 @@ export class CourseService {
     else if (sort === 'price_desc') sortObj = { price: -1 };
     else if (sort === 'popular') sortObj = { enrollmentCount: -1 };
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const skip = (page - 1) * limit;
 
     const courses = await Course.find(filter)
       .sort(sortObj)
       .skip(skip)
-      .limit(Number(limit))
-      .populate('instructorId', 'profile.firstName profile.lastName avatar')
+      .limit(limit)
+      .populate('instructorId', 'profile.firstName profile.lastName profile.avatar')
       .populate('categoryId', 'name slug');
 
     const total = await Course.countDocuments(filter);
@@ -69,10 +148,10 @@ export class CourseService {
       courses,
       pagination: {
         total,
-        page: Number(page),
-        limit: Number(limit),
-        totalPages: Math.ceil(total / Number(limit))
-      }
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
     };
   }
 
@@ -95,10 +174,10 @@ export class CourseService {
       .populate('instructorId', 'profile.firstName profile.lastName avatar bio')
       .populate('categoryId', 'name slug');
     
-    if (!course) throw new Error('Khóa học không tồn tại');
+    if (!course) throw Errors.notFound('Khóa học');
 
     // Nếu khóa học chưa được xuất bản công khai (status !== 'published')
-    // Cho phép: Tác giả (Giảng viên), Admin / Super Admin, hoặc Học viên đã ghi danh (Enrolled)
+    // Cho phép: Tác giả (Giảng viên), Admin / Super Admin, hoặc Học viên đã ghi danh (active hoặc completed)
     if (course.status !== 'published') {
       const isOwner = user && course.instructorId && (
         (course.instructorId as any)._id?.toString() === user.userId ||
@@ -111,12 +190,12 @@ export class CourseService {
         isEnrolled = Boolean(await Enrollment.exists({
           userId: user.userId,
           courseId: course._id,
-          status: 'active',
+          status: { $in: ['active', 'completed'] },
         }));
       }
 
       if (!isOwner && !isAdmin && !isEnrolled) {
-        throw new Error('Khóa học này đang ở trạng thái nháp hoặc chưa được Ban Quản trị phê duyệt xuất bản');
+        throw Errors.forbidden('Khóa học này đang ở trạng thái nháp hoặc chưa được Ban Quản trị phê duyệt xuất bản');
       }
     }
 
@@ -129,17 +208,21 @@ export class CourseService {
     // Tạo slug nếu chưa có
     const generatedSlug = slug || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now();
 
+    const numericPrice = Boolean(isFree) ? 0 : Math.max(0, Number(price) || 0);
+    const computedIsFree = Boolean(isFree) || numericPrice === 0;
+    const cleanThumbnail = normalizeInternalMediaUrl(thumbnail) || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80';
+
     const course = await Course.create({
       title,
       slug: generatedSlug,
       description: description || 'Mô tả khóa học đang được cập nhật...',
       shortDescription: shortDescription || title,
-      thumbnail: thumbnail || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80',
+      thumbnail: cleanThumbnail,
       categoryId,
       instructorId,
       level: level || 'all_levels',
-      price: isFree ? 0 : (price || 0),
-      isFree: isFree || !price || price === 0,
+      price: computedIsFree ? 0 : numericPrice,
+      isFree: computedIsFree,
       status: 'draft', // Khởi tạo mặc định là nháp
     });
 
@@ -147,22 +230,24 @@ export class CourseService {
   }
 
   static async getInstructorCourses(instructorId: string) {
-    const courses = await Course.find({ instructorId, status: { $ne: 'archived' } })
+    const courses = await Course.find({ instructorId })
       .populate('categoryId', 'name slug')
       .sort({ createdAt: -1 })
       .lean();
 
     const courseIds = courses.map((c) => c._id);
 
-    // Lấy danh sách ghi danh thực tế của tất cả các khóa học của giảng viên
+    // Lấy danh sách ghi danh thực tế của tất cả các khóa học của giảng viên (cả khóa archived)
     const enrollments = await Enrollment.find({
       courseId: { $in: courseIds },
       status: { $in: ['active', 'completed'] },
     }).lean();
 
-    // Thống kê tổng quan cho Giảng viên
+    // Thống kê tổng quan cho Giảng viên (nhất quán 100% với PayoutService)
     const totalCourses = courses.length;
-    let totalRevenue = 0;
+    const activeCoursesCount = courses.filter((c) => c.status !== 'archived').length;
+    const archivedCoursesCount = courses.filter((c) => c.status === 'archived').length;
+    let totalGrossRevenue = 0;
     let sumRating = 0;
     let ratedCoursesCount = 0;
 
@@ -171,13 +256,13 @@ export class CourseService {
         (e) => e.courseId.toString() === c._id.toString()
       );
       const studentCount = courseEnrollments.length;
-      const courseRevenue = courseEnrollments.reduce(
+      const courseGrossRevenue = courseEnrollments.reduce(
         (sum, e) => sum + (e.price !== undefined ? e.price : (c.price || 0)),
         0
       );
 
-      totalRevenue += courseRevenue;
-      if (c.rating) {
+      totalGrossRevenue += courseGrossRevenue;
+      if ((c.ratingCount || 0) > 0 && c.rating) {
         sumRating += c.rating;
         ratedCoursesCount++;
       }
@@ -185,21 +270,30 @@ export class CourseService {
       return {
         ...c,
         enrollmentCount: studentCount,
+        grossRevenue: courseGrossRevenue,
+        netRevenue: Math.round(courseGrossRevenue * 0.8),
       };
     });
 
-    // Tổng số học viên duy nhất (Unique Students)
+    // Tổng số học viên duy nhất (Unique Students) & Tổng lượt ghi danh
     const uniqueStudents = new Set(enrollments.map((e) => e.userId.toString())).size;
     const totalEnrollments = enrollments.length;
-    const averageRating = ratedCoursesCount > 0 ? parseFloat((sumRating / ratedCoursesCount).toFixed(1)) : 5.0;
+    const totalNetRevenue = Math.round(totalGrossRevenue * 0.8);
+    const hasRatings = ratedCoursesCount > 0;
+    const averageRating = hasRatings ? parseFloat((sumRating / ratedCoursesCount).toFixed(1)) : 0;
 
     return {
       courses: enrichedCourses,
       stats: {
         totalCourses,
+        activeCoursesCount,
+        archivedCoursesCount,
         totalStudents: uniqueStudents,
         totalEnrollments,
-        totalRevenue,
+        totalGrossRevenue,
+        totalNetRevenue,
+        totalRevenue: totalNetRevenue,
+        hasRatings,
         averageRating,
       },
     };
@@ -210,18 +304,22 @@ export class CourseService {
    */
   static async submitForReview(courseId: string, instructorId: string) {
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Khóa học không tồn tại');
+    if (!course) throw Errors.notFound('Khóa học');
 
     if (course.instructorId.toString() !== instructorId) {
-      throw new Error('Bạn không có quyền gửi yêu cầu duyệt khóa học này');
+      throw Errors.forbidden('Bạn không có quyền gửi yêu cầu duyệt khóa học này');
     }
 
     if (course.status === 'pending_review') {
-      throw new Error('Khóa học đang trong quá trình chờ Quản trị viên duyệt');
+      throw Errors.badRequest('Khóa học đang trong quá trình chờ Quản trị viên duyệt');
     }
 
     if (course.status === 'published') {
-      throw new Error('Khóa học đã được xuất bản công khai');
+      throw Errors.badRequest('Khóa học đã được xuất bản công khai');
+    }
+
+    if (course.status === 'archived') {
+      throw Errors.badRequest('Khóa học đang ở trạng thái lưu trữ, không thể gửi duyệt');
     }
 
     // Kiểm tra khóa học phải có ít nhất 1 chương và 1 bài học
@@ -229,7 +327,7 @@ export class CourseService {
     const lessonCount = await Lesson.countDocuments({ courseId });
 
     if (sectionCount === 0 || lessonCount === 0) {
-      throw new Error('Khóa học phải có ít nhất 1 chương và 1 bài học trước khi gửi phê duyệt');
+      throw Errors.badRequest('Khóa học phải có ít nhất 1 chương và 1 bài học trước khi gửi phê duyệt');
     }
 
     course.status = 'pending_review';
@@ -247,23 +345,27 @@ export class CourseService {
     return course;
   }
 
+  /**
+   * Chỉ cho phép Giảng viên hạ xuất bản (published -> draft); tuyệt đối không cho tự xuất bản bỏ qua Admin
+   */
   static async publishCourse(courseId: string) {
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Course not found');
-    
-    // Toggle trạng thái giữa draft và published
-    const newStatus = course.status === 'published' ? 'draft' : 'published';
-    course.status = newStatus;
-    if (newStatus === 'published' && !course.publishedAt) {
-      course.publishedAt = new Date();
+    if (!course) throw Errors.notFound('Khóa học');
+
+    if (course.status !== 'published') {
+      throw Errors.forbidden(
+        'Giảng viên không được tự xuất bản khóa học trực tiếp. Vui lòng gửi yêu cầu phê duyệt (submit-for-review) để Ban Quản trị kiểm duyệt.'
+      );
     }
+
+    course.status = 'draft';
     await course.save();
     return course;
   }
 
   static async deleteCourse(courseId: string) {
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Khóa học không tồn tại');
+    if (!course) throw Errors.notFound('Khóa học');
 
     // Kiểm tra xem khóa học đã có học viên đăng ký hay chưa
     const activeEnrollments = await Enrollment.countDocuments({
@@ -283,8 +385,7 @@ export class CourseService {
       };
     }
 
-    // Chưa có học viên -> Xóa hoàn toàn (Hard Delete)
-    // Dọn dẹp thumbnail & previewVideo của khóa học
+    // Chưa có học viên -> Xóa hoàn toàn (Hard Delete) & dọn dẹp rác dữ liệu dây chuyền
     if (course.thumbnail) {
       deleteFileFromR2(course.thumbnail).catch(console.error);
     }
@@ -292,7 +393,6 @@ export class CourseService {
       deleteFileFromR2(course.previewVideo).catch(console.error);
     }
 
-    // Dọn dẹp toàn bộ video & tài liệu của tất cả bài học trong khóa học
     const lessons = await Lesson.find({ courseId });
     for (const les of lessons) {
       if (les.content?.videoUrl) {
@@ -303,17 +403,38 @@ export class CourseService {
       }
     }
 
-    await Section.deleteMany({ courseId });
-    await Lesson.deleteMany({ courseId });
+    await Promise.all([
+      QuizAttempt.deleteMany({ courseId }),
+      Quiz.deleteMany({ courseId }),
+      Discussion.deleteMany({ courseId }),
+      Review.deleteMany({ courseId }),
+      Progress.deleteMany({ courseId }),
+      Section.deleteMany({ courseId }),
+      Lesson.deleteMany({ courseId }),
+    ]);
     await Course.findByIdAndDelete(courseId);
     return { success: true, isArchived: false, message: 'Đã xóa khóa học thành công' };
   }
 
   static async updateCourse(courseId: string, data: any) {
-    // Only allow updating specific fields to prevent bypassing validation
-    const allowedFields = ['title', 'slug', 'description', 'shortDescription', 'thumbnail', 'previewVideo', 'level', 'language', 'price', 'requirements', 'learningObjectives', 'tags', 'categoryId'];
+    const allowedFields = [
+      'title',
+      'slug',
+      'description',
+      'shortDescription',
+      'thumbnail',
+      'previewVideo',
+      'level',
+      'language',
+      'price',
+      'isFree',
+      'requirements',
+      'learningObjectives',
+      'tags',
+      'categoryId',
+    ];
     const updateData: any = {};
-    
+
     for (const key of allowedFields) {
       if (data[key] !== undefined) {
         updateData[key] = data[key];
@@ -321,16 +442,40 @@ export class CourseService {
     }
 
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Khóa học không tồn tại');
+    if (!course) throw Errors.notFound('Khóa học');
 
-    // Dọn dẹp thumbnail cũ nếu giảng viên thay ảnh thumbnail mới
-    if (updateData.thumbnail && course.thumbnail && updateData.thumbnail !== course.thumbnail) {
-      deleteFileFromR2(course.thumbnail).catch(console.error);
+    if (updateData.thumbnail !== undefined) {
+      updateData.thumbnail = normalizeInternalMediaUrl(updateData.thumbnail) || updateData.thumbnail;
+    }
+    if (updateData.previewVideo !== undefined) {
+      updateData.previewVideo = normalizeInternalMediaUrl(updateData.previewVideo) || updateData.previewVideo;
     }
 
-    // Dọn dẹp preview video cũ nếu giảng viên thay preview video mới
-    if (updateData.previewVideo && course.previewVideo && updateData.previewVideo !== course.previewVideo) {
-      deleteFileFromR2(course.previewVideo).catch(console.error);
+    // Đồng bộ chính xác price & isFree (tránh lệch khi dùng findByIdAndUpdate)
+    if (data.isFree === true) {
+      updateData.isFree = true;
+      updateData.price = 0;
+    } else if (data.price !== undefined) {
+      const numericPrice = Math.max(0, Number(data.price) || 0);
+      updateData.price = numericPrice;
+      updateData.isFree = numericPrice === 0;
+    } else if (data.isFree === false) {
+      const currentPrice = Number(course.price || 0);
+      updateData.isFree = currentPrice === 0;
+    }
+
+    // Dọn dẹp thumbnail cũ nếu fileKey thực sự thay đổi
+    const oldThumbKey = extractFileKeyFromUrl(course.thumbnail);
+    const newThumbKey = extractFileKeyFromUrl(updateData.thumbnail);
+    if (oldThumbKey && updateData.thumbnail && oldThumbKey !== newThumbKey) {
+      deleteFileFromR2(oldThumbKey).catch(console.error);
+    }
+
+    // Dọn dẹp preview video cũ nếu fileKey thực sự thay đổi
+    const oldPreviewKey = extractFileKeyFromUrl(course.previewVideo);
+    const newPreviewKey = extractFileKeyFromUrl(updateData.previewVideo);
+    if (oldPreviewKey && updateData.previewVideo && oldPreviewKey !== newPreviewKey) {
+      deleteFileFromR2(oldPreviewKey).catch(console.error);
     }
 
     // Nếu khóa học đã xuất bản hoặc bị từ chối, khi giảng viên chỉnh sửa nội dung sẽ chuyển về trạng thái draft để cần gửi duyệt lại
@@ -348,10 +493,123 @@ export class CourseService {
    */
   static async getUploadUrl(courseId: string, fileName: string, contentType: string) {
     if (!fileName || !contentType) {
-      throw new Error('fileName and contentType are required');
+      throw Errors.badRequest('fileName and contentType are required');
     }
-    
+
     const result = await generateUploadUrl(fileName, contentType, courseId);
     return result;
+  }
+
+  /**
+   * Phân tích học tập (Learning Analytics) cho Giảng viên theo từng khóa học
+   */
+  static async getInstructorLearningAnalytics(instructorId: string) {
+    const courses = await Course.find({ instructorId })
+      .select('_id title slug status totalLessons totalDuration rating ratingCount')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const courseIds = courses.map((c) => c._id);
+    if (courseIds.length === 0) {
+      return {
+        summary: {
+          totalCourses: 0,
+          activeStudents: 0,
+          completedStudents: 0,
+          totalEnrollments: 0,
+          completionRate: 0,
+          quizAttemptsCount: 0,
+          avgQuizScore: 0,
+          quizPassRate: 0,
+        },
+        courses: [],
+      };
+    }
+
+    const [enrollments, attempts] = await Promise.all([
+      Enrollment.find({
+        courseId: { $in: courseIds },
+        status: { $in: ['active', 'completed'] },
+      })
+        .select('courseId userId status progress')
+        .lean(),
+      QuizAttempt.find({
+        courseId: { $in: courseIds },
+      })
+        .select('courseId score passed')
+        .lean(),
+    ]);
+
+    let totalActive = 0;
+    let totalCompleted = 0;
+    let totalQuizAttempts = 0;
+    let totalQuizScoreSum = 0;
+    let totalQuizPassed = 0;
+
+    const perCourse = courses.map((c) => {
+      const cid = c._id.toString();
+      const courseEnrolls = enrollments.filter((e) => e.courseId.toString() === cid);
+      const activeStudents = courseEnrolls.filter((e) => e.status === 'active').length;
+      const completedStudents = courseEnrolls.filter((e) => e.status === 'completed').length;
+      const totalEnrollments = courseEnrolls.length;
+      const completionRate =
+        totalEnrollments > 0 ? Number(((completedStudents / totalEnrollments) * 100).toFixed(1)) : 0;
+
+      const courseAttempts = attempts.filter((a) => a.courseId.toString() === cid);
+      const quizAttemptsCount = courseAttempts.length;
+      const scoreSum = courseAttempts.reduce((sum, a) => sum + (a.score || 0), 0);
+      const passedCount = courseAttempts.filter((a) => a.passed).length;
+      const avgQuizScore =
+        quizAttemptsCount > 0 ? Number((scoreSum / quizAttemptsCount).toFixed(1)) : 0;
+      const quizPassRate =
+        quizAttemptsCount > 0 ? Number(((passedCount / quizAttemptsCount) * 100).toFixed(1)) : 0;
+
+      totalActive += activeStudents;
+      totalCompleted += completedStudents;
+      totalQuizAttempts += quizAttemptsCount;
+      totalQuizScoreSum += scoreSum;
+      totalQuizPassed += passedCount;
+
+      return {
+        courseId: cid,
+        title: c.title,
+        slug: c.slug,
+        status: c.status,
+        totalLessons: c.totalLessons || 0,
+        totalDuration: c.totalDuration || 0,
+        activeStudents,
+        completedStudents,
+        totalEnrollments,
+        completionRate,
+        quizAttemptsCount,
+        avgQuizScore,
+        quizPassRate,
+      };
+    });
+
+    const totalEnrollmentsAll = totalActive + totalCompleted;
+
+    return {
+      summary: {
+        totalCourses: courses.length,
+        activeStudents: totalActive,
+        completedStudents: totalCompleted,
+        totalEnrollments: totalEnrollmentsAll,
+        completionRate:
+          totalEnrollmentsAll > 0
+            ? Number(((totalCompleted / totalEnrollmentsAll) * 100).toFixed(1))
+            : 0,
+        quizAttemptsCount: totalQuizAttempts,
+        avgQuizScore:
+          totalQuizAttempts > 0
+            ? Number((totalQuizScoreSum / totalQuizAttempts).toFixed(1))
+            : 0,
+        quizPassRate:
+          totalQuizAttempts > 0
+            ? Number(((totalQuizPassed / totalQuizAttempts) * 100).toFixed(1))
+            : 0,
+      },
+      courses: perCourse,
+    };
   }
 }

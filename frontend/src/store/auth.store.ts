@@ -7,6 +7,7 @@ export interface User {
   email: string;
   role: 'student' | 'instructor' | 'admin' | 'super_admin';
   instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  instructorRejectionReason?: string | null;
   name: string;
   avatarUrl?: string;
 }

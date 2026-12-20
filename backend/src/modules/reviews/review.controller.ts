@@ -34,4 +34,46 @@ export class ReviewController {
       next(error);
     }
   }
+
+  static async getInstructorReviews(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const { courseId, rating, replied, page, limit } = req.query;
+      const result = await ReviewService.getInstructorReviews(instructorId, {
+        courseId: courseId ? String(courseId) : undefined,
+        rating: rating ? Number(rating) : undefined,
+        replied: replied ? (String(replied) as 'true' | 'false' | 'all') : 'all',
+        page: Number(page) || 1,
+        limit: Number(limit) || 15,
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async replyToReview(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const userRole = req.user!.role;
+      const courseId = (req.params.courseId || req.params.id) as string;
+      const reviewId = req.params.reviewId as string;
+      const { content } = req.body || {};
+
+      const updated = await ReviewService.replyToReview(
+        instructorId,
+        userRole,
+        courseId,
+        reviewId,
+        content
+      );
+      res.status(200).json({
+        success: true,
+        message: 'Đã gửi phản hồi đánh giá thành công',
+        data: updated,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }

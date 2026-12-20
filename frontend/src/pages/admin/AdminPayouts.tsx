@@ -7,6 +7,8 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { payoutService, type PayoutItem } from '@/services/payout.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -23,7 +25,7 @@ import {
 
 export function AdminPayouts() {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'rejected'>('pending');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'rejected' | 'cancelled'>('pending');
   const [searchKeyword, setSearchKeyword] = useState('');
 
   // Modal xử lý duyệt / từ chối
@@ -32,11 +34,12 @@ export function AdminPayouts() {
   const [adminNote, setAdminNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Lấy danh sách yêu cầu rút tiền (Tự động đồng bộ mỗi 3 giây)
+  // Lấy danh sách yêu cầu rút tiền
   const { data: payouts = [], isLoading } = useQuery({
     queryKey: ['admin-payouts', statusFilter],
     queryFn: () => payoutService.adminGetPayouts(statusFilter),
-    refetchInterval: 3000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   // Mutation xử lý duyệt / từ chối
@@ -44,7 +47,7 @@ export function AdminPayouts() {
     mutationFn: ({ id, status, adminNote }: { id: string; status: 'completed' | 'rejected'; adminNote?: string }) =>
       payoutService.adminProcessPayout(id, { status, adminNote }),
     onSuccess: (res) => {
-      alert(res.message || 'Xử lý yêu cầu thành công!');
+      toast.success(res.message || 'Xử lý yêu cầu thành công!');
       setSelectedPayout(null);
       setAdminNote('');
       setErrorMsg('');
@@ -52,7 +55,7 @@ export function AdminPayouts() {
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
     onError: (err: any) => {
-      setErrorMsg(err?.response?.data?.error || err.message || 'Không thể xử lý yêu cầu.');
+      setErrorMsg(parseErrorMessage(err) || 'Không thể xử lý yêu cầu.');
     },
   });
 
@@ -120,6 +123,7 @@ export function AdminPayouts() {
               { id: 'all', label: 'Tất cả' },
               { id: 'completed', label: 'Đã thanh toán' },
               { id: 'rejected', label: 'Bị từ chối' },
+              { id: 'cancelled', label: 'Đã hủy' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -254,6 +258,10 @@ export function AdminPayouts() {
                                 </div>
                               )}
                             </div>
+                          ) : payout.status === 'cancelled' ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-600 font-bold px-2.5 py-0.5 rounded-full border border-slate-200">
+                              <Ban className="w-3 h-3 text-slate-500" /> Giảng viên đã hủy
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[11px] bg-amber-50 text-amber-800 font-bold px-2.5 py-0.5 rounded-full border border-amber-200 animate-pulse">
                               <Clock className="w-3 h-3 text-amber-600" /> Chờ xử lý
@@ -281,6 +289,10 @@ export function AdminPayouts() {
                                 <Ban className="w-3.5 h-3.5 mr-1" /> Từ chối
                               </Button>
                             </div>
+                          ) : payout.status === 'cancelled' ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-600 font-bold px-2.5 py-0.5 rounded-full border border-slate-200">
+                              <Ban className="w-3 h-3 text-slate-500" /> Giảng viên đã hủy
+                            </span>
                           ) : (
                             <span className="text-xs text-slate-400 italic">Đã hoàn tất</span>
                           )}

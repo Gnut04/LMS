@@ -7,7 +7,7 @@
 
 import { Schema, model, Document, Types } from 'mongoose';
 
-export type PayoutStatus = 'pending' | 'approved' | 'rejected' | 'completed';
+export type PayoutStatus = 'pending' | 'approved' | 'rejected' | 'completed' | 'cancelled';
 
 export interface IBankInfo {
   bankName: string;
@@ -53,7 +53,7 @@ const PayoutSchema = new Schema<IPayout>(
     bankInfo: { type: BankInfoSchema, required: true },
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected', 'completed'],
+      enum: ['pending', 'approved', 'rejected', 'completed', 'cancelled'],
       default: 'pending',
       index: true,
     },

@@ -4,7 +4,7 @@ import { protect } from '../../middleware/auth.middleware';
 import { authorize } from '../../middleware/rbac.middleware';
 import { ROLES } from '@/common/constants/roles';
 
-const router = Router();
+const router: Router = Router();
 
 // Public routes
 router.get('/', CategoryController.getAll);

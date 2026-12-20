@@ -8,6 +8,9 @@ import bcrypt from 'bcryptjs';
 import { User, IUserProfile } from './user.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { Course } from '../courses/course.model';
+import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
+import { buildVietnameseRegex } from '../../utils/vietnamese';
 
 export interface UpdateProfileDTO {
   firstName?: string;
@@ -53,6 +56,7 @@ export class UserService {
         email: user.email,
         role: user.role,
         instructorStatus: user.instructorStatus || 'none',
+        instructorRejectionReason: user.instructorRejectionReason || null,
         status: user.status,
         emailVerified: user.emailVerified,
         fullName: user.fullName || `${user.profile?.firstName || ''} ${user.profile?.lastName || ''}`.trim() || user.email.split('@')[0],
@@ -184,7 +188,7 @@ export class UserService {
       const coursesWithRating = publishedCourses.filter((c: any) => (c.ratingCount || 0) > 0);
       const averageRating = coursesWithRating.length > 0
         ? Number((coursesWithRating.reduce((sum, c: any) => sum + (c.rating || 0), 0) / coursesWithRating.length).toFixed(1))
-        : 5.0;
+        : 0;
 
       instructorData = {
         courses: publishedCourses,
@@ -220,6 +224,243 @@ export class UserService {
       },
       instructorData,
       studentData,
+    };
+  }
+
+  /**
+   * Đăng ký hoặc gửi duyệt lại hồ sơ trở thành Giảng viên (không tự nâng role)
+   */
+  static async applyInstructor(userId: string, data: { bio?: string; phone?: string }) {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw Errors.notFound('Người dùng');
+    }
+
+    if (user.status === 'banned') {
+      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+    }
+
+    if (user.role === 'admin' || (user.role as string) === 'super_admin') {
+      throw Errors.badRequest('Tài khoản Quản trị viên không cần đăng ký làm Giảng viên.');
+    }
+
+    if (user.role === 'instructor' || user.instructorStatus === 'approved') {
+      throw Errors.badRequest('Tài khoản của bạn đã được phê duyệt là Giảng viên.');
+    }
+
+    if (user.instructorStatus === 'pending') {
+      throw Errors.conflict('Hồ sơ Giảng viên của bạn đang trong trạng thái chờ Ban Quản trị xét duyệt.');
+    }
+
+    if (!user.profile) {
+      user.profile = { firstName: '', lastName: '' };
+    }
+
+    if (typeof data.bio === 'string' && data.bio.trim()) {
+      user.profile.bio = data.bio.trim().slice(0, 500);
+    }
+    if (typeof data.phone === 'string' && data.phone.trim()) {
+      user.profile.phone = data.phone.trim().slice(0, 30);
+    }
+
+    // Tuyệt đối KHÔNG tự nâng role lên 'instructor'; chỉ chuyển instructorStatus -> 'pending'
+    user.instructorStatus = 'pending';
+    user.instructorRejectionReason = null;
+    await user.save();
+
+    const displayName =
+      user.fullName ||
+      `${user.profile?.firstName || ''} ${user.profile?.lastName || ''}`.trim() ||
+      user.email;
+
+    await NotificationService.notifyAdmins(
+      'Hồ sơ đăng ký Giảng viên mới',
+      `Người dùng ${displayName} (${user.email}) vừa gửi hồ sơ xét duyệt Giảng viên.`,
+      'system',
+      '/admin/instructor-requests'
+    );
+
+    return {
+      id: user._id,
+      email: user.email,
+      role: user.role,
+      instructorStatus: user.instructorStatus,
+      instructorRejectionReason: null,
+      profile: {
+        firstName: user.profile?.firstName || '',
+        lastName: user.profile?.lastName || '',
+        avatar: user.profile?.avatar || null,
+        bio: user.profile?.bio || '',
+        phone: user.profile?.phone || '',
+      },
+    };
+  }
+
+  /**
+   * Tìm kiếm Giảng viên công khai qua MongoDB Aggregation Pipeline (chính xác sort + pagination, không lộ PII)
+   */
+  static async searchInstructors(query: any) {
+    const rawQ = typeof query?.q === 'string' ? query.q.trim() : '';
+    const page = Math.max(1, Math.floor(Number(query?.page)) || 1);
+    const limit = Math.min(30, Math.max(1, Math.floor(Number(query?.limit)) || 12));
+    const sortKey = typeof query?.sort === 'string' ? query.sort : 'popular';
+    const skip = (page - 1) * limit;
+
+    const pipeline: any[] = [
+      {
+        $match: {
+          role: 'instructor',
+          status: 'active',
+          instructorStatus: { $nin: ['pending', 'rejected'] },
+          deletedAt: null,
+        },
+      },
+      {
+        $addFields: {
+          fullName: {
+            $trim: {
+              input: {
+                $concat: [
+                  { $ifNull: ['$profile.firstName', ''] },
+                  ' ',
+                  { $ifNull: ['$profile.lastName', ''] },
+                ],
+              },
+            },
+          },
+          reverseFullName: {
+            $trim: {
+              input: {
+                $concat: [
+                  { $ifNull: ['$profile.lastName', ''] },
+                  ' ',
+                  { $ifNull: ['$profile.firstName', ''] },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ];
+
+    if (rawQ) {
+      const vRegex = buildVietnameseRegex(rawQ);
+      pipeline.push({
+        $match: {
+          $or: [
+            { fullName: { $regex: vRegex } },
+            { reverseFullName: { $regex: vRegex } },
+            { 'profile.firstName': { $regex: vRegex } },
+            { 'profile.lastName': { $regex: vRegex } },
+            { 'profile.bio': { $regex: vRegex } },
+          ],
+        },
+      });
+    }
+
+    pipeline.push(
+      {
+        $lookup: {
+          from: 'courses',
+          let: { instId: '$_id' },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ['$instructorId', '$$instId'] },
+                status: 'published',
+              },
+            },
+            {
+              $project: {
+                enrollmentCount: { $ifNull: ['$enrollmentCount', 0] },
+                rating: { $ifNull: ['$rating', 0] },
+                ratingCount: { $ifNull: ['$ratingCount', 0] },
+              },
+            },
+          ],
+          as: 'publishedCourses',
+        },
+      },
+      {
+        $addFields: {
+          publishedCoursesCount: { $size: '$publishedCourses' },
+          totalStudents: { $sum: '$publishedCourses.enrollmentCount' },
+          totalRatings: { $sum: '$publishedCourses.ratingCount' },
+          ratedCourses: {
+            $filter: {
+              input: '$publishedCourses',
+              as: 'c',
+              cond: { $gt: ['$$c.ratingCount', 0] },
+            },
+          },
+        },
+      },
+      {
+        $addFields: {
+          averageRating: {
+            $cond: [
+              { $gt: [{ $size: '$ratedCourses' }, 0] },
+              { $round: [{ $avg: '$ratedCourses.rating' }, 1] },
+              0,
+            ],
+          },
+        },
+      }
+    );
+
+    let sortStage: Record<string, 1 | -1> = {
+      totalStudents: -1,
+      publishedCoursesCount: -1,
+      createdAt: -1,
+    };
+    if (sortKey === 'rating') {
+      sortStage = { averageRating: -1, totalRatings: -1, totalStudents: -1 };
+    } else if (sortKey === 'courses') {
+      sortStage = { publishedCoursesCount: -1, totalStudents: -1, createdAt: -1 };
+    }
+
+    pipeline.push(
+      { $sort: sortStage },
+      {
+        $facet: {
+          items: [
+            { $skip: skip },
+            { $limit: limit },
+            {
+              $project: {
+                _id: 0,
+                id: { $toString: '$_id' },
+                fullName: 1,
+                profile: {
+                  firstName: { $ifNull: ['$profile.firstName', ''] },
+                  lastName: { $ifNull: ['$profile.lastName', ''] },
+                  avatar: { $ifNull: ['$profile.avatar', null] },
+                  bio: { $ifNull: ['$profile.bio', ''] },
+                },
+                publishedCoursesCount: 1,
+                totalStudents: 1,
+                totalRatings: 1,
+                averageRating: 1,
+              },
+            },
+          ],
+          meta: [{ $count: 'total' }],
+        },
+      }
+    );
+
+    const aggResult = await User.aggregate(pipeline);
+    const instructors = aggResult[0]?.items || [];
+    const total = aggResult[0]?.meta?.[0]?.total || 0;
+
+    return {
+      instructors,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
     };
   }
 }

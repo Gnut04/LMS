@@ -67,7 +67,7 @@ export class QuizController {
    * Học viên nộp bài kiểm tra & Chấm điểm
    * POST /api/v1/quizzes/lesson/:lessonId/submit
    */
-  static async submitQuiz(req: Request, res: Response): Promise<void> {
+  static async submitQuiz(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lessonId = String(req.params.lessonId || '');
       const userId = (req as any).user.userId;
@@ -78,15 +78,12 @@ export class QuizController {
       res.status(200).json({
         success: true,
         message: result.passed
-          ? 'Chúc mừng! Bạn đã vượt qua bài kiểm tra cuối khóa và hoàn thành khóa học!'
-          : 'Bạn chưa đạt yêu cầu 90% điểm số. Hãy ôn tập lại và thử lại nhé!',
+          ? `Chúc mừng! Bạn đã đạt ${result.scorePercentage}% bài kiểm tra cuối khóa và hoàn thành khóa học!`
+          : 'Bạn chưa đạt điểm yêu cầu của bài kiểm tra. Hãy ôn tập lại và thử lại nhé!',
         data: result,
       });
     } catch (error: any) {
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Lỗi nộp bài kiểm tra',
-      });
+      next(error);
     }
   }
 }

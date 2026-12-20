@@ -104,10 +104,12 @@ describe('Unit: S3 / Cloudflare R2 Storage Helpers', () => {
     expect(mockGetSignedUrl).toHaveBeenCalledTimes(1);
   });
 
-  it('should extract fileKey from internal media URL, R2 URL, raw key, and return null for external links', () => {
+  it('should extract fileKey from internal media URL (including ?token= and #hash), R2 URL, raw key, and return null for external links', () => {
     expect(extractFileKeyFromUrl('/api/v1/media/courses/c1/v1.mp4')).toBe('courses/c1/v1.mp4');
-    expect(extractFileKeyFromUrl('https://acc.r2.cloudflarestorage.com/lms-assets/videos/v.mp4')).toBe('videos/v.mp4');
-    expect(extractFileKeyFromUrl('videos/demo.mp4')).toBe('videos/demo.mp4');
+    expect(extractFileKeyFromUrl('/api/v1/media/videos/v1.mp4?token=signed_jwt_token#t=15')).toBe('videos/v1.mp4');
+    expect(extractFileKeyFromUrl('https://acc.r2.cloudflarestorage.com/lms-assets/videos/v.mp4?X-Amz-Signature=123')).toBe('videos/v.mp4');
+    expect(extractFileKeyFromUrl('videos/demo.mp4?token=abc')).toBe('videos/demo.mp4');
+    expect(extractFileKeyFromUrl('thumbnails/cover.png?cache=1')).toBe('thumbnails/cover.png');
     expect(extractFileKeyFromUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBeNull();
     expect(extractFileKeyFromUrl(undefined)).toBeNull();
   });

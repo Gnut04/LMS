@@ -80,7 +80,8 @@ export function NotificationBell() {
     queryKey: ['notifications-unread-count'],
     queryFn: () => notificationService.getUnreadCount(),
     enabled: !!isAuthenticated && !!accessToken,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   // Lấy danh sách thông báo
@@ -88,7 +89,8 @@ export function NotificationBell() {
     queryKey: ['notifications-list'],
     queryFn: () => notificationService.getMyNotifications(20),
     enabled: !!isAuthenticated && !!accessToken && isOpen,
-    refetchInterval: isOpen ? 4000 : false,
+    refetchInterval: isOpen ? 30000 : false,
+    refetchIntervalInBackground: false,
   });
 
   // Mutation Đánh dấu 1 thông báo là đã đọc

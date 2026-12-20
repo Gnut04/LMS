@@ -8,7 +8,7 @@ import { protect } from '../../middleware/auth.middleware';
 import { authorize } from '../../middleware/rbac.middleware';
 import { ROLES } from '../../common/constants/roles';
 
-const router = Router();
+const router: Router = Router();
 
 // Giảng viên APIs
 router.get(
@@ -18,11 +18,25 @@ router.get(
   PayoutController.getInstructorAnalytics
 );
 
+router.get(
+  '/instructor/transactions',
+  protect,
+  authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN),
+  PayoutController.getInstructorTransactions
+);
+
 router.post(
   '/instructor/request',
   protect,
   authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN),
   PayoutController.requestPayout
+);
+
+router.patch(
+  '/instructor/:id/cancel',
+  protect,
+  authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN),
+  PayoutController.cancelPayout
 );
 
 // Admin APIs

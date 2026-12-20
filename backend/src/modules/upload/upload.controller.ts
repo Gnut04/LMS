@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { uploadBufferToR2, getObjectFromR2 } from '../../utils/s3';
+import path from 'path';
+import { uploadBufferToR2, getObjectFromR2, generateVideoPresignedUploadUrl } from '../../utils/s3';
 import { validateUploadedFile } from '../../utils/fileSignature';
 import {
   sanitizeStorageFileKey,
@@ -30,6 +31,91 @@ async function streamToString(body: any): Promise<string> {
 
 export class UploadController {
   /**
+   * Cấp Presigned URL để tải video bài giảng lớn (tối đa 2GB) trực tiếp từ trình duyệt lên Cloudflare R2
+   * Fallback sang { mode: 'local' } khi chưa cấu hình R2 ở môi trường dev/test
+   */
+  static async presignVideoUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { fileName, contentType, fileSize, courseId } = req.body || {};
+
+      if (!fileName || typeof fileName !== 'string' || !fileName.trim()) {
+        res.status(400).json({ success: false, error: 'Thiếu tên file video (fileName)' });
+        return;
+      }
+
+      const ext = path.extname(fileName.trim()).toLowerCase();
+      const ALLOWED_VIDEO_EXTS = ['.mp4', '.webm', '.mov'];
+      if (!ALLOWED_VIDEO_EXTS.includes(ext)) {
+        res.status(400).json({
+          success: false,
+          error: 'Định dạng video không hỗ trợ. Chỉ chấp nhận .mp4, .webm, .mov',
+        });
+        return;
+      }
+
+      const ALLOWED_VIDEO_MIMES = ['video/mp4', 'video/webm', 'video/quicktime'];
+      if (!contentType || typeof contentType !== 'string' || !ALLOWED_VIDEO_MIMES.includes(contentType.toLowerCase())) {
+        res.status(400).json({
+          success: false,
+          error: 'MIME type video không hợp lệ. Chỉ chấp nhận video/mp4, video/webm, video/quicktime',
+        });
+        return;
+      }
+
+      const MAX_VIDEO_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
+      const numericSize = Number(fileSize);
+      if (!Number.isFinite(numericSize) || numericSize <= 0) {
+        res.status(400).json({ success: false, error: 'Kích thước file video (fileSize) không hợp lệ' });
+        return;
+      }
+      if (numericSize > MAX_VIDEO_SIZE) {
+        res.status(413).json({
+          success: false,
+          error: 'Kích thước video vượt quá giới hạn cho phép (tối đa 2GB)',
+        });
+        return;
+      }
+
+      let verifiedCourseId: string | undefined;
+      if (courseId !== undefined && courseId !== null && String(courseId).trim() !== '') {
+        const cid = String(courseId).trim();
+        if (!/^[0-9a-fA-F]{24}$/.test(cid)) {
+          res.status(400).json({ success: false, error: 'Mã khóa học (courseId) không hợp lệ' });
+          return;
+        }
+        const course = await Course.findById(cid).select('instructorId').lean();
+        if (!course) {
+          res.status(404).json({ success: false, error: 'Khóa học không tồn tại' });
+          return;
+        }
+        const isAdmin = req.user?.role === 'admin' || (req.user?.role as string) === 'super_admin';
+        if (!isAdmin && course.instructorId.toString() !== req.user?.userId) {
+          res.status(403).json({
+            success: false,
+            code: 'FORBIDDEN',
+            error: 'Bạn không có quyền tải video lên khóa học này',
+          });
+          return;
+        }
+        verifiedCourseId = cid;
+      }
+
+      const presignData = await generateVideoPresignedUploadUrl({
+        fileName: fileName.trim(),
+        contentType: contentType.toLowerCase(),
+        courseId: verifiedCourseId,
+      });
+
+      res.status(200).json({
+        success: true,
+        data: presignData,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Tải file lên Cloudflare R2
    */
   static async uploadFile(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -42,6 +128,19 @@ export class UploadController {
 
       const rawFolder = (req.body.folder as string) || 'media';
       const safeFolder = rawFolder.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
+
+      // Phân quyền theo thư mục: Học viên thường chỉ được tải lên ảnh đại diện (avatars)
+      const userRole = req.user?.role;
+      const isInstructorOrAdmin =
+        userRole === 'instructor' || userRole === 'admin' || userRole === 'super_admin';
+      if (safeFolder.toLowerCase() !== 'avatars' && !isInstructorOrAdmin) {
+        res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền tải lên học liệu khóa học.',
+        });
+        return;
+      }
 
       const validation = validateUploadedFile({
         buffer: file.buffer,

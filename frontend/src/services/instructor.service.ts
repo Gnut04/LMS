@@ -3,8 +3,14 @@ import { type Course } from './course.service';
 
 export interface InstructorStats {
   totalCourses: number;
+  activeCoursesCount?: number;
+  archivedCoursesCount?: number;
   totalStudents: number;
+  totalEnrollments?: number;
+  totalGrossRevenue?: number;
+  totalNetRevenue?: number;
   totalRevenue: number;
+  hasRatings?: boolean;
   averageRating: number;
 }
 
@@ -33,9 +39,11 @@ export interface CreateSectionPayload {
 
 export interface CreateLessonPayload {
   title: string;
-  type: 'video' | 'article' | 'document' | 'text';
+  type: 'video' | 'article' | 'document' | 'text' | 'quiz';
+  order?: number;
   content: {
     videoUrl?: string;
+    videoDuration?: number;
     duration?: number;
     text?: string;
     fileUrl?: string;
@@ -46,9 +54,59 @@ export interface CreateLessonPayload {
   isPreview?: boolean;
 }
 
+export interface InstructorLearningCourseStat {
+  courseId: string;
+  title: string;
+  slug: string;
+  status: string;
+  totalLessons: number;
+  totalDuration: number;
+  activeStudents: number;
+  completedStudents: number;
+  totalEnrollments: number;
+  completionRate: number;
+  quizAttemptsCount: number;
+  avgQuizScore: number;
+  quizPassRate: number;
+}
+
+export interface InstructorLearningAnalyticsResponse {
+  summary: {
+    totalCourses: number;
+    activeStudents: number;
+    completedStudents: number;
+    totalEnrollments: number;
+    completionRate: number;
+    quizAttemptsCount: number;
+    avgQuizScore: number;
+    quizPassRate: number;
+  };
+  courses: InstructorLearningCourseStat[];
+}
+
 export const instructorService = {
   getMyCourses: async () => {
     return apiClient.get<any, { success: boolean; data: InstructorCoursesResponse }>('/courses/instructor/my-courses');
+  },
+
+  getLearningAnalytics: async () => {
+    const res = await apiClient.get<any, { success: boolean; data: InstructorLearningAnalyticsResponse }>(
+      '/courses/instructor/analytics'
+    );
+    return res.data;
+  },
+
+  reorderCurriculum: async (
+    courseId: string,
+    payload: {
+      sections: Array<{ id: string; order: number }>;
+      lessons: Array<{ id: string; sectionId: string; order: number }>;
+    }
+  ) => {
+    return apiClient.patch<any, { success: boolean; data: { updatedSections: number; updatedLessons: number } }>(
+      `/courses/${courseId}/sections/reorder`,
+      payload
+    );
   },
 
   createCourse: async (data: CreateCoursePayload) => {
@@ -68,7 +126,7 @@ export const instructorService = {
   },
 
   deleteCourse: async (id: string) => {
-    return apiClient.delete<any, { success: boolean; message: string }>(`/courses/${id}`);
+    return apiClient.delete<any, { success: boolean; isArchived?: boolean; message: string }>(`/courses/${id}`);
   },
 
   // Section APIs

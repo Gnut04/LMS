@@ -1,13 +1,60 @@
+import { Types } from 'mongoose';
 import { Lesson } from './lesson.model';
 import { Section } from '../sections/section.model';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { User } from '../users/user.model';
-import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
+import { Quiz } from '../quizzes/quiz.model';
+import { QuizAttempt } from '../quizzes/quizAttempt.model';
+import { Discussion } from '../discussions/discussion.model';
+import { Progress } from '../progress/progress.model';
+import { deleteFileFromR2, extractFileKeyFromUrl, normalizeInternalMediaUrl } from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
 import { Errors } from '../../common/errors/AppError';
 
+function sanitizeLessonContentPayload(rawContent: any) {
+  if (!rawContent || typeof rawContent !== 'object') return rawContent;
+  const cleaned = { ...rawContent };
+  if (cleaned.videoUrl !== undefined && cleaned.videoUrl !== null) {
+    cleaned.videoUrl = normalizeInternalMediaUrl(cleaned.videoUrl) ?? cleaned.videoUrl;
+  }
+  if (cleaned.fileUrl !== undefined && cleaned.fileUrl !== null) {
+    cleaned.fileUrl = normalizeInternalMediaUrl(cleaned.fileUrl) ?? cleaned.fileUrl;
+  }
+  if (cleaned.videoDuration === undefined && typeof cleaned.duration === 'number') {
+    cleaned.videoDuration = cleaned.duration;
+  }
+  return cleaned;
+}
+
 export class LessonService {
+  /**
+   * Tổng hợp lại tổng thời lượng video (giây) của toàn bộ bài học trong khóa học
+   */
+  static async recalculateCourseTotalDuration(courseId: string | Types.ObjectId): Promise<number> {
+    const cid = typeof courseId === 'string' ? new Types.ObjectId(courseId) : courseId;
+    const agg = await Lesson.aggregate([
+      { $match: { courseId: cid } },
+      {
+        $group: {
+          _id: null,
+          totalDuration: {
+            $sum: {
+              $cond: [
+                { $and: [{ $isNumber: '$content.videoDuration' }, { $gt: ['$content.videoDuration', 0] }] },
+                '$content.videoDuration',
+                0,
+              ],
+            },
+          },
+        },
+      },
+    ]);
+    const totalDuration = Math.round(agg[0]?.totalDuration || 0);
+    await Course.findByIdAndUpdate(cid, { totalDuration });
+    return totalDuration;
+  }
+
   /**
    * Kiểm tra quyền thực tế trong Database và cấp Signed Stream URL có thời hạn 15 phút
    */
@@ -114,25 +161,89 @@ export class LessonService {
       isPreview: Boolean(lesson.isPreview),
     };
   }
-  static async getLessonsBySectionId(sectionId: string, publicOnly = false) {
-    const filter: any = { sectionId };
-    if (publicOnly) {
-      filter.isPublished = true;
+  static async getLessonsBySectionId(
+    sectionId: string,
+    user?: { userId: string; role: string }
+  ): Promise<any[]> {
+    if (!sectionId || !/^[0-9a-fA-F]{24}$/.test(sectionId)) {
+      throw Errors.badRequest('Mã chương học không hợp lệ');
     }
-    return Lesson.find(filter).sort({ order: 1 });
+
+    const section = await Section.findById(sectionId).lean();
+    if (!section) {
+      throw Errors.notFound('Chương học');
+    }
+
+    const course = await Course.findById(section.courseId).lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+
+    const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'super_admin'));
+    const isOwner = Boolean(user && course.instructorId.toString() === user.userId);
+    const isEnrolled = Boolean(
+      user &&
+      (await Enrollment.exists({
+        userId: user.userId,
+        courseId: course._id,
+        status: { $in: ['active', 'completed'] },
+      }))
+    );
+
+    const hasFullAccess = isAdmin || isOwner || isEnrolled;
+
+    if (course.status !== 'published' && !hasFullAccess) {
+      throw Errors.forbidden('Khóa học này đang ở trạng thái nháp hoặc chưa được xuất bản');
+    }
+
+    const lessons = await Lesson.find({ sectionId }).sort({ order: 1 }).lean();
+    const effectiveUid = user?.userId || 'guest_preview';
+    const courseIdStr = course._id.toString();
+
+    return lessons.map((les) => {
+      if (les.isPreview || hasFullAccess) {
+        const safeContent = { ...(les.content || {}) };
+        if (safeContent.videoUrl) {
+          const extractedKey = extractFileKeyFromUrl(safeContent.videoUrl);
+          const cleanKey = extractedKey ? sanitizeStorageFileKey(extractedKey) : null;
+          if (cleanKey) {
+            const { token } = signMediaToken({
+              userId: effectiveUid,
+              lessonId: les._id.toString(),
+              courseId: courseIdStr,
+              fileKey: cleanKey,
+            });
+            safeContent.videoUrl = `/api/v1/media/${cleanKey}?token=${encodeURIComponent(token)}`;
+          }
+        }
+        return {
+          ...les,
+          content: safeContent,
+          isLocked: false,
+        };
+      }
+
+      // Ẩn toàn bộ nội dung bài giảng trả phí đối với người chưa mua khóa học
+      return {
+        ...les,
+        content: {},
+        isLocked: true,
+      };
+    });
   }
 
   static async getLessonById(lessonId: string) {
     const lesson = await Lesson.findById(lessonId);
-    if (!lesson) throw new Error('Lesson not found');
+    if (!lesson) throw Errors.notFound('Bài học');
     return lesson;
   }
 
   static async createLesson(sectionId: string, data: any) {
     const section = await Section.findById(sectionId);
-    if (!section) throw new Error('Section not found');
+    if (!section) throw Errors.notFound('Chương học');
 
-    const { title, type, content, isPreview } = data;
+    const { title, type, isPreview } = data;
+    const content = sanitizeLessonContentPayload(data.content);
 
     // Mỗi khóa học chỉ được phép có tối đa 01 bài Quiz cuối khóa
     if (type === 'quiz') {
@@ -141,10 +252,10 @@ export class LessonService {
         type: 'quiz',
       });
       if (existingQuiz) {
-        throw new Error('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
+        throw Errors.conflict('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
       }
     }
-    
+
     // Find highest order
     const lastLesson = await Lesson.findOne({ sectionId }).sort({ order: -1 });
     const order = lastLesson ? lastLesson.order + 1 : 1;
@@ -162,8 +273,9 @@ export class LessonService {
       order,
     });
 
-    // Cập nhật tổng số bài học của khóa học
+    // Cập nhật tổng số bài học & tổng thời lượng của khóa học
     await Course.findByIdAndUpdate(section.courseId, { $inc: { totalLessons: 1 } });
+    await LessonService.recalculateCourseTotalDuration(section.courseId);
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
     await Course.findOneAndUpdate(
@@ -176,7 +288,7 @@ export class LessonService {
 
   static async updateLesson(lessonId: string, data: any) {
     const currentLesson = await Lesson.findById(lessonId);
-    if (!currentLesson) throw new Error('Lesson not found');
+    if (!currentLesson) throw Errors.notFound('Bài học');
 
     const allowedFields = ['title', 'type', 'content', 'order', 'isPreview', 'isPublished'];
     const updateData: any = {};
@@ -184,7 +296,33 @@ export class LessonService {
       if (data[key] !== undefined) updateData[key] = data[key];
     }
 
-    if (updateData.type === 'quiz' || data.type === 'quiz') {
+    if (updateData.content !== undefined) {
+      const sanitized = sanitizeLessonContentPayload(updateData.content);
+      // Giữ lại videoDuration hoặc quizId hiện có nếu client cập nhật tiêu đề/metadata mà không gửi lại các trường này
+      if (
+        (updateData.type || currentLesson.type) === 'video' &&
+        sanitized.videoDuration === undefined &&
+        currentLesson.content?.videoDuration &&
+        sanitized.videoUrl &&
+        (sanitized.videoUrl === currentLesson.content?.videoUrl ||
+          (extractFileKeyFromUrl(sanitized.videoUrl) !== null &&
+            extractFileKeyFromUrl(sanitized.videoUrl) === extractFileKeyFromUrl(currentLesson.content?.videoUrl)))
+      ) {
+        sanitized.videoDuration = currentLesson.content.videoDuration;
+      }
+      if (
+        (updateData.type || currentLesson.type) === 'quiz' &&
+        sanitized.quizId === undefined &&
+        currentLesson.content?.quizId
+      ) {
+        sanitized.quizId = currentLesson.content.quizId;
+      }
+      updateData.content = sanitized;
+    }
+
+    const effectiveNextType = updateData.type || currentLesson.type;
+
+    if (effectiveNextType === 'quiz') {
       updateData.isPreview = false;
 
       // Kiểm tra nếu đổi sang quiz mà khóa học đã có bài quiz khác
@@ -194,39 +332,73 @@ export class LessonService {
         _id: { $ne: currentLesson._id },
       });
       if (existingQuiz) {
-        throw new Error('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
+        throw Errors.conflict('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
       }
     }
 
-    // Tự động dọn dẹp file cũ trên Cloudflare R2 / Server nếu giảng viên thay đổi video hoặc tài liệu
-    if (updateData.content) {
-      // 1. Kiểm tra videoUrl cũ
-      const oldVideoUrl = currentLesson.content?.videoUrl;
-      const newVideoUrl = updateData.content.videoUrl;
-      if (oldVideoUrl && newVideoUrl && oldVideoUrl !== newVideoUrl) {
-        // Xóa bất đồng bộ ngầm
-        deleteFileFromR2(oldVideoUrl).catch((err) =>
-          console.error('[LessonService] Failed to clean old video from R2:', err)
-        );
-      } else if (oldVideoUrl && updateData.type && updateData.type !== 'video') {
-        // Đổi loại bài học từ video sang loại khác -> xóa video cũ
-        deleteFileFromR2(oldVideoUrl).catch((err) =>
-          console.error('[LessonService] Failed to clean old video from R2:', err)
-        );
-      }
+    const hasEnrolledStudents = Boolean(
+      await Enrollment.exists({
+        courseId: currentLesson.courseId,
+        status: { $in: ['active', 'completed'] },
+      })
+    );
 
-      // 2. Kiểm tra file tài liệu cũ (nếu có)
-      const oldFileUrl = currentLesson.content?.fileUrl;
-      const newFileUrl = updateData.content.fileUrl;
-      if (oldFileUrl && newFileUrl && oldFileUrl !== newFileUrl) {
-        deleteFileFromR2(oldFileUrl).catch((err) =>
-          console.error('[LessonService] Failed to clean old document from R2:', err)
-        );
+    // Tự động dọn dẹp file cũ trên Cloudflare R2 / Server CHỈ KHI fileKey thực sự thay đổi (không bị lừa bởi ?token=...)
+    const oldVideoKey = extractFileKeyFromUrl(currentLesson.content?.videoUrl);
+    const oldFileKey = extractFileKeyFromUrl(currentLesson.content?.fileUrl);
+
+    if (oldVideoKey) {
+      const incomingVideoUrl = updateData.content?.videoUrl;
+      const newVideoKey = extractFileKeyFromUrl(incomingVideoUrl);
+
+      if (effectiveNextType !== 'video') {
+        if (!hasEnrolledStudents) {
+          deleteFileFromR2(oldVideoKey).catch((err) =>
+            console.error('[LessonService] Failed to clean old video after type change:', err)
+          );
+        }
+      } else if (updateData.content !== undefined) {
+        if (incomingVideoUrl && oldVideoKey !== newVideoKey) {
+          // Đổi sang video mới khác fileKey (hoặc chuyển từ file R2 sang link YouTube ngoài)
+          deleteFileFromR2(oldVideoKey).catch((err) =>
+            console.error('[LessonService] Failed to clean replaced video from R2:', err)
+          );
+        } else if (!incomingVideoUrl && !hasEnrolledStudents) {
+          deleteFileFromR2(oldVideoKey).catch((err) =>
+            console.error('[LessonService] Failed to clean removed video from R2:', err)
+          );
+        }
+      }
+    }
+
+    if (oldFileKey) {
+      const incomingFileUrl = updateData.content?.fileUrl;
+      const newFileKey = extractFileKeyFromUrl(incomingFileUrl);
+      const isDocCapableType = ['article', 'document', 'text'].includes(effectiveNextType);
+
+      if (!isDocCapableType) {
+        if (!hasEnrolledStudents) {
+          deleteFileFromR2(oldFileKey).catch((err) =>
+            console.error('[LessonService] Failed to clean old document after type change:', err)
+          );
+        }
+      } else if (updateData.content !== undefined) {
+        if (incomingFileUrl && oldFileKey !== newFileKey) {
+          deleteFileFromR2(oldFileKey).catch((err) =>
+            console.error('[LessonService] Failed to clean replaced document from R2:', err)
+          );
+        } else if (!incomingFileUrl && !hasEnrolledStudents) {
+          deleteFileFromR2(oldFileKey).catch((err) =>
+            console.error('[LessonService] Failed to clean removed document from R2:', err)
+          );
+        }
       }
     }
 
     const lesson = await Lesson.findByIdAndUpdate(lessonId, updateData, { new: true, runValidators: true });
-    if (!lesson) throw new Error('Lesson not found');
+    if (!lesson) throw Errors.notFound('Bài học');
+
+    await LessonService.recalculateCourseTotalDuration(lesson.courseId);
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
     await Course.findOneAndUpdate(
@@ -238,32 +410,47 @@ export class LessonService {
   }
 
   static async updateLessonMedia(lessonId: string, fileKey: string) {
-    // Expected fileKey from S3
     const lesson = await Lesson.findById(lessonId);
-    if (!lesson) throw new Error('Lesson not found');
+    if (!lesson) throw Errors.notFound('Bài học');
+
+    const cleanFileKey = normalizeInternalMediaUrl(fileKey) || fileKey;
+    const incomingKey = extractFileKeyFromUrl(cleanFileKey) || cleanFileKey;
 
     if (lesson.type === 'video') {
-      if (lesson.content?.videoUrl && lesson.content.videoUrl !== fileKey) {
-        deleteFileFromR2(lesson.content.videoUrl).catch(console.error);
+      const oldVideoKey = extractFileKeyFromUrl(lesson.content?.videoUrl);
+      if (oldVideoKey && oldVideoKey !== incomingKey) {
+        deleteFileFromR2(oldVideoKey).catch(console.error);
       }
-      lesson.content.videoUrl = fileKey;
+      lesson.content.videoUrl = cleanFileKey;
       lesson.content.videoProvider = 'upload';
-    } else if (lesson.type === 'document') {
-      if (lesson.content?.fileUrl && lesson.content.fileUrl !== fileKey) {
-        deleteFileFromR2(lesson.content.fileUrl).catch(console.error);
+    } else if (lesson.type === 'document' || lesson.type === 'article' || lesson.type === 'text') {
+      const oldDocKey = extractFileKeyFromUrl(lesson.content?.fileUrl);
+      if (oldDocKey && oldDocKey !== incomingKey) {
+        deleteFileFromR2(oldDocKey).catch(console.error);
       }
-      lesson.content.fileUrl = fileKey;
+      lesson.content.fileUrl = cleanFileKey;
     }
 
     await lesson.save();
+    await LessonService.recalculateCourseTotalDuration(lesson.courseId);
     return lesson;
   }
 
   static async deleteLesson(lessonId: string) {
     const lesson = await Lesson.findById(lessonId);
-    if (!lesson) throw new Error('Lesson not found');
+    if (!lesson) throw Errors.notFound('Bài học');
 
-    // Tự động xóa file video hoặc tài liệu đính kèm trên R2 khi xóa bài học
+    // Bảo vệ học viên đã ghi danh: không cho xóa cứng bài giảng của khóa học đã có người mua
+    const enrolledCount = await Enrollment.countDocuments({
+      courseId: lesson.courseId,
+      status: { $in: ['active', 'completed'] },
+    });
+    if (enrolledCount > 0) {
+      throw Errors.conflict(
+        `Không thể xóa cứng bài giảng vì khóa học đang có ${enrolledCount} học viên ghi danh. Vui lòng giữ nguyên giáo trình để bảo vệ quyền học của học viên.`
+      );
+    }
+
     if (lesson.content?.videoUrl) {
       deleteFileFromR2(lesson.content.videoUrl).catch((err) =>
         console.error('[LessonService] Failed to delete lesson video from R2:', err)
@@ -275,8 +462,19 @@ export class LessonService {
       );
     }
 
-    await Course.findByIdAndUpdate(lesson.courseId, { $inc: { totalLessons: -1 } });
-    await Lesson.findByIdAndDelete(lessonId);
+    const quizzes = await Quiz.find({ lessonId: lesson._id }).select('_id').lean();
+    const quizIds = quizzes.map((q) => q._id);
+
+    await Promise.all([
+      quizIds.length > 0 ? QuizAttempt.deleteMany({ quizId: { $in: quizIds } }) : Promise.resolve(),
+      Quiz.deleteMany({ lessonId: lesson._id }),
+      Discussion.deleteMany({ lessonId: lesson._id }),
+      Progress.deleteMany({ lessonId: lesson._id }),
+      Course.findByIdAndUpdate(lesson.courseId, { $inc: { totalLessons: -1 } }),
+      Lesson.findByIdAndDelete(lessonId),
+    ]);
+
+    await LessonService.recalculateCourseTotalDuration(lesson.courseId);
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
     await Course.findOneAndUpdate(

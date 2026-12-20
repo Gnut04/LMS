@@ -75,6 +75,16 @@ export class CourseController {
     }
   }
 
+  static async getInstructorAnalytics(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const instructorId = req.user!.userId;
+      const result = await CourseService.getInstructorLearningAnalytics(instructorId);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async publish(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const course = await CourseService.publishCourse(req.params.id as string);

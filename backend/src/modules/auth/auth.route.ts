@@ -3,7 +3,7 @@ import { AuthController, verifyCookieCsrf } from './auth.controller';
 import { protect, protectOptional } from '../../middleware/auth.middleware';
 import { authIpRateLimiter, authAccountRateLimiter } from '../../middleware/rateLimit.middleware';
 
-const router = Router();
+const router: Router = Router();
 
 router.post('/register', authIpRateLimiter, AuthController.register);
 router.post('/login', authIpRateLimiter, authAccountRateLimiter, AuthController.login);

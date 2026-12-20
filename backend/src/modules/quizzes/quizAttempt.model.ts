@@ -21,7 +21,7 @@ import { Schema, model, Document, Types } from 'mongoose';
 
 export interface IAttemptAnswer {
   questionId: Types.ObjectId;
-  answer: string | string[] | boolean | null;
+  answer: string | string[] | number | boolean | null;
   isCorrect?: boolean;    // null for short_answer (manual grading)
   pointsEarned: number;
 }
@@ -31,6 +31,7 @@ export interface IQuizAttempt extends Document {
   userId: Types.ObjectId;
   quizId: Types.ObjectId;
   courseId: Types.ObjectId;   // Denormalized
+  lessonId?: Types.ObjectId;
   answers: IAttemptAnswer[];
   score: number;              // 0-100 percentage
   passed: boolean;
@@ -58,6 +59,7 @@ const QuizAttemptSchema = new Schema<IQuizAttempt>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
     courseId: { type: Schema.Types.ObjectId, ref: 'Course', required: true },
+    lessonId: { type: Schema.Types.ObjectId, ref: 'Lesson', default: null },
     answers: { type: [AttemptAnswerSchema], default: [] },
     score: { type: Number, default: 0, min: 0, max: 100 },
     passed: { type: Boolean, default: false },
@@ -76,6 +78,7 @@ const QuizAttemptSchema = new Schema<IQuizAttempt>(
 QuizAttemptSchema.index({ userId: 1, quizId: 1 });              // User's attempts on quiz
 QuizAttemptSchema.index({ userId: 1, quizId: 1, attemptNumber: -1 }); // Latest attempt
 QuizAttemptSchema.index({ quizId: 1, score: -1 });              // Leaderboard
+QuizAttemptSchema.index({ courseId: 1, lessonId: 1 });          // Course/Lesson analytics
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 

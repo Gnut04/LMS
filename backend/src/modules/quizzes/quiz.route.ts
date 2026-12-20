@@ -8,7 +8,7 @@ import { protect } from '../../middleware/auth.middleware';
 import { authorize } from '../../middleware/rbac.middleware';
 import { ROLES } from '../../common/constants/roles';
 
-const router = Router();
+const router: Router = Router();
 
 // Lấy đề bài kiểm tra (Học viên & Giảng viên)
 router.get('/lesson/:lessonId', protect, QuizController.getQuiz);

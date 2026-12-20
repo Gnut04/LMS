@@ -179,7 +179,13 @@ export function PublicProfile() {
                     </div>
                     <div className="text-center px-3">
                       <span className="text-xl sm:text-2xl font-black text-amber-400 flex items-center justify-center gap-1">
-                        {instructorData.averageRating} <Star className="w-4 h-4 fill-amber-400" />
+                        {Number(instructorData.averageRating || 0) > 0 ? (
+                          <>
+                            {instructorData.averageRating} <Star className="w-4 h-4 fill-amber-400" />
+                          </>
+                        ) : (
+                          <span className="text-sm font-semibold text-slate-400">Chưa có</span>
+                        )}
                       </span>
                       <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">Đánh giá</span>
                     </div>

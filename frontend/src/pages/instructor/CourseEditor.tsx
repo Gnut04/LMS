@@ -6,10 +6,12 @@
  * chỉ được lưu vào DB khi nhấn "Lưu thay đổi". Nhấn "Hủy" sẽ hủy bỏ toàn bộ thay đổi.
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
+import { formatCourseDuration } from '@/utils/duration';
+import apiClient, { parseErrorMessage } from '@/services/api';
 import { instructorService } from '@/services/instructor.service';
 import { courseService, type Category } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
@@ -41,7 +43,9 @@ import {
   Paperclip,
   HelpCircle,
   X,
-  Globe
+  Globe,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 
 interface DraftLesson {
@@ -50,6 +54,7 @@ interface DraftLesson {
   type: 'video' | 'article' | 'document' | 'text' | 'quiz';
   content?: {
     videoUrl?: string;
+    videoDuration?: number;
     text?: string;
     fileUrl?: string;
     fileName?: string;
@@ -59,8 +64,17 @@ interface DraftLesson {
   };
   isPreview?: boolean;
   quizQuestions?: QuizQuestionItem[];
+  quizPassingScore?: number;
   isNew?: boolean;
   isModified?: boolean;
+}
+
+interface EditorConfirmState {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  variant: 'danger' | 'warning' | 'primary';
+  onConfirm: () => void;
 }
 
 interface DraftSection {
@@ -118,6 +132,53 @@ export function CourseEditor() {
   const [videoFileName, setVideoFileName] = useState('');
   const [videoUploadProgress, setVideoUploadProgress] = useState(0);
   const [isVideoUploading, setIsVideoUploading] = useState(false);
+  const [videoPreviewBlobUrl, setVideoPreviewBlobUrl] = useState<string>('');
+  const [signedPreviewUrl, setSignedPreviewUrl] = useState<string>('');
+  const [videoDuration, setVideoDuration] = useState<number | undefined>(undefined);
+  const videoBlobRef = useRef<string>('');
+  const videoUploadAbortRef = useRef<AbortController | null>(null);
+  const [hasOrderChanges, setHasOrderChanges] = useState(false);
+  const [editorConfirm, setEditorConfirm] = useState<EditorConfirmState | null>(null);
+
+  const extractVideoDurationFromFile = (file: File): Promise<number | undefined> => {
+    return new Promise((resolve) => {
+      const tempUrl = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      const cleanup = () => {
+        URL.revokeObjectURL(tempUrl);
+        vid.removeAttribute('src');
+        vid.load();
+      };
+      vid.onloadedmetadata = () => {
+        const dur = Math.round(vid.duration);
+        cleanup();
+        resolve(Number.isFinite(dur) && dur > 0 ? dur : undefined);
+      };
+      vid.onerror = () => {
+        cleanup();
+        resolve(undefined);
+      };
+      vid.src = tempUrl;
+    });
+  };
+
+  const revokeVideoBlob = () => {
+    if (videoBlobRef.current) {
+      URL.revokeObjectURL(videoBlobRef.current);
+      videoBlobRef.current = '';
+    }
+    setVideoPreviewBlobUrl('');
+  };
+
+  useEffect(() => {
+    return () => {
+      if (videoBlobRef.current) {
+        URL.revokeObjectURL(videoBlobRef.current);
+        videoBlobRef.current = '';
+      }
+    };
+  }, []);
 
   // Kiểm tra xem khóa học đã có bài kiểm tra (Quiz) cuối khóa hay chưa
   const hasExistingQuizInDraft = useMemo(() => {
@@ -138,6 +199,7 @@ export function CourseEditor() {
   const [isDocUploading, setIsDocUploading] = useState(false);
 
   // Quiz Questions state
+  const [quizPassingScore, setQuizPassingScore] = useState<number>(90);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestionItem[]>([
     {
       question: 'Câu hỏi kiểm tra kiến thức cuối khóa 1 là gì?',
@@ -217,6 +279,11 @@ export function CourseEditor() {
   const handleThumbnailUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast.warning('Kích thước ảnh bìa không được vượt quá 5MB');
+      e.target.value = '';
+      return;
+    }
     setIsThumbnailUploading(true);
     setThumbnailUploadProgress(0);
     try {
@@ -224,42 +291,126 @@ export function CourseEditor() {
         setThumbnailUploadProgress(pct);
       });
       setThumbnail(res.url);
+      toast.success('Đã tải ảnh bìa lên thành công');
     } catch (err: any) {
-      alert(`Lỗi upload ảnh bìa: ${err?.message || 'Thất bại'}`);
+      toast.error(parseErrorMessage(err) || 'Lỗi upload ảnh bìa');
     } finally {
       setIsThumbnailUploading(false);
     }
   };
 
-  // Xử lý upload Video
+  // Xử lý upload Video (Direct-to-R2 tối đa 2GB + nút Hủy tải lên + tự trích xuất thời lượng)
   const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 500 * 1024 * 1024) {
-      alert('Kích thước video không được vượt quá 500MB');
+    const ext = file.name.toLowerCase().slice(file.name.lastIndexOf('.'));
+    if (!['.mp4', '.webm', '.mov'].includes(ext)) {
+      toast.warning('Định dạng video không hỗ trợ. Chỉ chấp nhận .mp4, .webm, .mov');
+      e.target.value = '';
       return;
     }
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      toast.warning('Kích thước video không được vượt quá 2GB');
+      e.target.value = '';
+      return;
+    }
+
+    videoUploadAbortRef.current?.abort();
+    const abortController = new AbortController();
+    videoUploadAbortRef.current = abortController;
+
+    revokeVideoBlob();
+    setSignedPreviewUrl('');
+    const localBlobUrl = URL.createObjectURL(file);
+    videoBlobRef.current = localBlobUrl;
+    setVideoPreviewBlobUrl(localBlobUrl);
+
+    // Trích xuất thời lượng thực (giây) từ metadata video
+    extractVideoDurationFromFile(file).then((dur) => {
+      if (dur) setVideoDuration(dur);
+    });
+
     setIsVideoUploading(true);
     setVideoUploadProgress(0);
     setVideoFileName(file.name);
     try {
-      const res = await uploadService.uploadFile(file, 'videos', (pct) => {
-        setVideoUploadProgress(pct);
-      });
+      const res = await uploadService.uploadVideoDirectToR2(
+        file,
+        realCourseId,
+        (pct) => {
+          setVideoUploadProgress(pct);
+        },
+        abortController.signal
+      );
       setVideoUrl(res.url);
+      toast.success(
+        res.mode === 'r2'
+          ? 'Đã tải video trực tiếp lên Cloudflare R2 thành công!'
+          : 'Đã tải video bài giảng lên thành công!'
+      );
     } catch (err: any) {
-      alert(`Lỗi upload video: ${err?.message || 'Thất bại'}`);
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || abortController.signal.aborted) {
+        revokeVideoBlob();
+        setVideoUrl('');
+        setVideoFileName('');
+        toast.info('Đã hủy quá trình tải video lên.');
+      } else {
+        revokeVideoBlob();
+        toast.error(parseErrorMessage(err) || 'Lỗi upload video');
+      }
     } finally {
+      if (videoUploadAbortRef.current === abortController) {
+        videoUploadAbortRef.current = null;
+      }
       setIsVideoUploading(false);
     }
+  };
+
+  const handleCancelVideoUpload = () => {
+    if (videoUploadAbortRef.current) {
+      videoUploadAbortRef.current.abort();
+      videoUploadAbortRef.current = null;
+    }
+  };
+
+  // Di chuyển thứ tự Chương (Lên / Xuống)
+  const handleMoveSection = (secIdx: number, direction: -1 | 1) => {
+    const targetIdx = secIdx + direction;
+    if (targetIdx < 0 || targetIdx >= curriculumDraft.length) return;
+    setCurriculumDraft((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(secIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+    setHasCurriculumChanges(true);
+    setHasOrderChanges(true);
+  };
+
+  // Di chuyển thứ tự Bài học trong Chương (Lên / Xuống)
+  const handleMoveLesson = (sectionId: string, lesIdx: number, direction: -1 | 1) => {
+    setCurriculumDraft((prev) =>
+      prev.map((sec) => {
+        if (sec._id !== sectionId) return sec;
+        const lessons = [...(sec.lessons || [])];
+        const targetIdx = lesIdx + direction;
+        if (targetIdx < 0 || targetIdx >= lessons.length) return sec;
+        const [moved] = lessons.splice(lesIdx, 1);
+        lessons.splice(targetIdx, 0, moved);
+        return { ...sec, lessons };
+      })
+    );
+    setHasCurriculumChanges(true);
+    setHasOrderChanges(true);
   };
 
   // Xử lý upload Document
   const handleDocFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 50 * 1024 * 1024) {
-      alert('Kích thước tài liệu không được vượt quá 50MB');
+    if (file.size > 20 * 1024 * 1024) {
+      toast.warning('Kích thước tài liệu không được vượt quá 20MB');
+      e.target.value = '';
       return;
     }
     setIsDocUploading(true);
@@ -274,8 +425,9 @@ export function CourseEditor() {
       setDocFileUrl(res.url);
       setDocFileName(res.fileName || file.name);
       setDocFileSize(res.fileSize || file.size);
+      toast.success('Đã tải tài liệu đính kèm lên thành công');
     } catch (err: any) {
-      alert(`Lỗi upload tài liệu: ${err?.message || 'Thất bại'}`);
+      toast.error(parseErrorMessage(err) || 'Lỗi upload tài liệu');
     } finally {
       setIsDocUploading(false);
     }
@@ -314,20 +466,27 @@ export function CourseEditor() {
     const targetSection = curriculumDraft.find((s) => s._id === sectionId);
     if (!targetSection) return;
 
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa chương "${targetSection.title}" cùng toàn bộ bài học bên trong?`)) {
-      return;
-    }
-
-    if (!targetSection.isNew) {
-      setDeletedSectionIds((prev) => [...prev, sectionId]);
-    }
-
-    setCurriculumDraft((prev) => prev.filter((s) => s._id !== sectionId));
-    setHasCurriculumChanges(true);
+    setEditorConfirm({
+      title: 'Xóa chương học',
+      description: `Bạn có chắc chắn muốn xóa chương "${targetSection.title}" cùng toàn bộ bài học bên trong? Thay đổi sẽ được áp dụng khi nhấn "Lưu thay đổi".`,
+      confirmLabel: 'Xóa chương',
+      variant: 'danger',
+      onConfirm: () => {
+        if (!targetSection.isNew) {
+          setDeletedSectionIds((prev) => [...prev, sectionId]);
+        }
+        setCurriculumDraft((prev) => prev.filter((s) => s._id !== sectionId));
+        setHasCurriculumChanges(true);
+        setEditorConfirm(null);
+      },
+    });
   };
 
   // ── Thao tác Draft trên Lesson ───────────────────────────────────────────
   const handleStartAddLesson = (sectionId: string) => {
+    revokeVideoBlob();
+    setSignedPreviewUrl('');
+    setVideoDuration(undefined);
     setActiveSectionIdForLesson(sectionId);
     setEditingLessonId(null);
     setLessonTitle('');
@@ -340,6 +499,7 @@ export function CourseEditor() {
     setDocFileSize(0);
     setDocFileType('');
     setLessonIsPreview(false);
+    setQuizPassingScore(90);
     setQuizQuestions([
       {
         question: 'Câu hỏi trắc nghiệm 1',
@@ -351,11 +511,14 @@ export function CourseEditor() {
   };
 
   const handleStartEditLesson = async (sectionId: string, lesson: DraftLesson) => {
+    revokeVideoBlob();
+    setSignedPreviewUrl('');
     setActiveSectionIdForLesson(sectionId);
     setEditingLessonId(lesson._id);
     setLessonTitle(lesson.title || '');
     setLessonType(lesson.type || 'video');
     setLessonIsPreview(lesson.type === 'quiz' ? false : (lesson.isPreview || false));
+    setVideoDuration(lesson.content?.videoDuration ?? lesson.content?.duration);
 
     if (lesson.type === 'video') {
       const vUrl = lesson.content?.videoUrl || '';
@@ -363,17 +526,34 @@ export function CourseEditor() {
       const isExternalUrl = vUrl.includes('youtube.com') || vUrl.includes('youtu.be') || (vUrl.startsWith('http') && !vUrl.includes('/media/') && !vUrl.includes('r2.cloudflarestorage.com'));
       setVideoSourceType(isExternalUrl ? 'url' : 'upload');
       setVideoFileName(vUrl ? 'Video bài giảng đã tải lên' : '');
+      if (!isExternalUrl && !lesson.isNew && lesson._id && !lesson._id.startsWith('temp-')) {
+        try {
+          const streamRes: any = await apiClient.get(`/lessons/${lesson._id}/stream`);
+          const streamUrl = streamRes?.data?.streamUrl || streamRes?.streamUrl;
+          if (streamUrl) {
+            setSignedPreviewUrl(streamUrl);
+          }
+        } catch {
+          // Không chặn chỉnh sửa nếu chưa có token stream tạm thời
+        }
+      }
     } else if (lesson.type === 'quiz') {
+      if (lesson.quizPassingScore !== undefined) {
+        setQuizPassingScore(lesson.quizPassingScore);
+      }
       if (lesson.quizQuestions && lesson.quizQuestions.length > 0) {
         setQuizQuestions(lesson.quizQuestions);
       } else if (!lesson.isNew) {
         try {
           const quizRes = await quizService.getQuiz(lesson._id);
+          if (quizRes?.passingScore !== undefined) {
+            setQuizPassingScore(quizRes.passingScore);
+          }
           if (quizRes?.questions?.length > 0) {
             setQuizQuestions(quizRes.questions);
           }
         } catch (err) {
-          console.error('Không thể tải quiz:', err);
+          toast.error(parseErrorMessage(err) || 'Không thể tải bộ câu hỏi Quiz');
         }
       }
     } else {
@@ -389,11 +569,38 @@ export function CourseEditor() {
   const handleDraftSaveLesson = () => {
     if (!lessonTitle.trim() || !activeSectionIdForLesson) return;
 
-    if (lessonType === 'quiz' && hasExistingQuizInDraft) {
-      toast.warning('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) cuối khóa để đánh giá hoàn thành khóa học.');
-      return;
+    if (lessonType === 'quiz') {
+      if (hasExistingQuizInDraft) {
+        toast.warning('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) cuối khóa để đánh giá hoàn thành khóa học.');
+        return;
+      }
+      const parsedPassing = Number(quizPassingScore);
+      if (!Number.isFinite(parsedPassing) || parsedPassing < 50 || parsedPassing > 100) {
+        toast.warning('Điểm đạt tối thiểu của bài Quiz phải từ 50% đến 100%.');
+        return;
+      }
+      if (!quizQuestions.length) {
+        toast.warning('Bài kiểm tra Quiz phải có ít nhất 1 câu hỏi.');
+        return;
+      }
+      for (let i = 0; i < quizQuestions.length; i++) {
+        const q = quizQuestions[i];
+        if (!q.question.trim()) {
+          toast.warning(`Câu hỏi số ${i + 1} không được để trống nội dung.`);
+          return;
+        }
+        if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 6) {
+          toast.warning(`Câu hỏi số ${i + 1} phải có từ 2 đến 6 đáp án lựa chọn.`);
+          return;
+        }
+        if (q.options.some((opt) => !opt.trim())) {
+          toast.warning(`Câu hỏi số ${i + 1} có đáp án đang để trống.`);
+          return;
+        }
+      }
     }
 
+    const isReadingLesson = lessonType === 'article' || lessonType === 'document' || lessonType === 'text';
     const lessonData: DraftLesson = {
       _id: editingLessonId || `temp-les-${Date.now()}`,
       title: lessonTitle.trim(),
@@ -401,13 +608,15 @@ export function CourseEditor() {
       isPreview: lessonType === 'quiz' ? false : lessonIsPreview,
       content: {
         videoUrl: lessonType === 'video' ? videoUrl : undefined,
-        text: (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') ? articleText : undefined,
-        fileUrl: (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') ? docFileUrl : undefined,
-        fileName: (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') ? docFileName : undefined,
-        fileSize: (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') ? docFileSize : undefined,
-        fileType: (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') ? docFileType : undefined,
+        videoDuration: lessonType === 'video' ? videoDuration : undefined,
+        text: isReadingLesson ? articleText : undefined,
+        fileUrl: isReadingLesson ? (docSourceType === 'file' ? docFileUrl : undefined) : undefined,
+        fileName: isReadingLesson ? (docSourceType === 'file' ? docFileName : undefined) : undefined,
+        fileSize: isReadingLesson ? (docSourceType === 'file' ? docFileSize : undefined) : undefined,
+        fileType: isReadingLesson ? (docSourceType === 'file' ? docFileType : undefined) : undefined,
       },
       quizQuestions: lessonType === 'quiz' ? quizQuestions : undefined,
+      quizPassingScore: lessonType === 'quiz' ? Number(quizPassingScore) : undefined,
       isNew: !editingLessonId,
       isModified: Boolean(editingLessonId),
     };
@@ -435,6 +644,9 @@ export function CourseEditor() {
     );
 
     // Reset inline form
+    revokeVideoBlob();
+    setSignedPreviewUrl('');
+    setVideoDuration(undefined);
     setActiveSectionIdForLesson(null);
     setEditingLessonId(null);
     setLessonTitle('');
@@ -444,29 +656,37 @@ export function CourseEditor() {
     setHasCurriculumChanges(true);
   };
 
-  const handleDraftDeleteLesson = (sectionId: string, lessonId: string, lessonTitle: string) => {
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa bài học "${lessonTitle}"?`)) {
-      return;
-    }
+  const handleDraftDeleteLesson = (sectionId: string, lessonId: string, targetTitle: string) => {
+    setEditorConfirm({
+      title: 'Xóa bài học',
+      description: `Bạn có chắc chắn muốn xóa bài học "${targetTitle}"? Thay đổi sẽ được áp dụng khi nhấn "Lưu thay đổi".`,
+      confirmLabel: 'Xóa bài học',
+      variant: 'danger',
+      onConfirm: () => {
+        const targetSection = curriculumDraft.find((s) => s._id === sectionId);
+        const targetLesson = targetSection?.lessons?.find((l) => l._id === lessonId);
 
-    const targetSection = curriculumDraft.find((s) => s._id === sectionId);
-    const targetLesson = targetSection?.lessons?.find((l) => l._id === lessonId);
+        if (targetLesson && !targetLesson.isNew) {
+          setDeletedLessonIds((prev) => [...prev, lessonId]);
+        }
 
-    if (targetLesson && !targetLesson.isNew) {
-      setDeletedLessonIds((prev) => [...prev, lessonId]);
-    }
-
-    setCurriculumDraft((prev) =>
-      prev.map((sec) =>
-        sec._id === sectionId
-          ? { ...sec, lessons: sec.lessons.filter((l) => l._id !== lessonId) }
-          : sec
-      )
-    );
-    setHasCurriculumChanges(true);
+        setCurriculumDraft((prev) =>
+          prev.map((sec) =>
+            sec._id === sectionId
+              ? { ...sec, lessons: sec.lessons.filter((l) => l._id !== lessonId) }
+              : sec
+          )
+        );
+        setHasCurriculumChanges(true);
+        setEditorConfirm(null);
+      },
+    });
   };
 
   const handleCancelLessonForm = () => {
+    revokeVideoBlob();
+    setSignedPreviewUrl('');
+    setVideoDuration(undefined);
     setActiveSectionIdForLesson(null);
     setEditingLessonId(null);
     setLessonTitle('');
@@ -495,12 +715,21 @@ export function CourseEditor() {
   // ── Nút "Hủy": Thoát và KHÔNG lưu bất kỳ dữ liệu nào vào DB ────────────
   const handleCancel = () => {
     if (hasAnyPendingChanges) {
-      const confirmed = window.confirm(
-        'Bạn có các thay đổi chưa được lưu. Bạn có chắc chắn muốn hủy và thoát không? Mọi thay đổi chưa bấm "Lưu thay đổi" sẽ bị hủy bỏ.'
-      );
-      if (!confirmed) return;
+      setEditorConfirm({
+        title: 'Hủy các thay đổi chưa lưu',
+        description: 'Bạn đang có các thay đổi chưa lưu. Nếu thoát ngay bây giờ, toàn bộ nội dung chưa bấm "Lưu thay đổi" sẽ bị hủy bỏ.',
+        confirmLabel: 'Hủy và thoát',
+        variant: 'warning',
+        onConfirm: () => {
+          revokeVideoBlob();
+          setEditorConfirm(null);
+          navigate('/instructor/courses');
+        },
+      });
+      return;
     }
 
+    revokeVideoBlob();
     navigate('/instructor/courses');
   };
 
@@ -532,23 +761,18 @@ export function CourseEditor() {
 
       // 2. Xóa các bài học đã đánh dấu xóa
       for (const lesId of deletedLessonIds) {
-        try {
-          await instructorService.deleteLesson(lesId);
-        } catch (e) {
-          console.error('Lỗi xóa lesson:', e);
-        }
+        await instructorService.deleteLesson(lesId);
       }
 
       // 3. Xóa các chương đã đánh dấu xóa
       for (const secId of deletedSectionIds) {
-        try {
-          await instructorService.deleteSection(targetCourseId, secId);
-        } catch (e) {
-          console.error('Lỗi xóa section:', e);
-        }
+        await instructorService.deleteSection(targetCourseId, secId);
       }
 
-      // 4. Đồng bộ các Chương & Bài học
+      // 4. Đồng bộ các Chương & Bài học và ghi nhận thứ tự chuẩn 1..n
+      const finalSectionOrder: Array<{ id: string; order: number }> = [];
+      const finalLessonOrder: Array<{ id: string; sectionId: string; order: number }> = [];
+
       for (let secIdx = 0; secIdx < curriculumDraft.length; secIdx++) {
         const sec = curriculumDraft[secIdx];
         let currentSectionId = sec._id;
@@ -564,6 +788,10 @@ export function CourseEditor() {
             title: sec.title,
             order: secIdx + 1,
           });
+        }
+
+        if (currentSectionId && !String(currentSectionId).startsWith('temp-')) {
+          finalSectionOrder.push({ id: String(currentSectionId), order: secIdx + 1 });
         }
 
         // Đồng bộ các bài học trong chương
@@ -586,11 +814,19 @@ export function CourseEditor() {
               await instructorService.updateLesson(les._id, lessonPayload);
             }
 
+            if (savedLessonId && !String(savedLessonId).startsWith('temp-')) {
+              finalLessonOrder.push({
+                id: String(savedLessonId),
+                sectionId: String(currentSectionId),
+                order: lesIdx + 1,
+              });
+            }
+
             // Nếu là bài thi Quiz, lưu bộ câu hỏi
             if (les.type === 'quiz' && savedLessonId && les.quizQuestions && les.quizQuestions.length > 0) {
               await quizService.saveQuiz(savedLessonId, {
                 title: les.title,
-                passingScore: 90,
+                passingScore: les.quizPassingScore ?? 90,
                 questions: les.quizQuestions,
               });
             }
@@ -598,19 +834,42 @@ export function CourseEditor() {
         }
       }
 
+      // 5. Đồng bộ thứ tự Chương & Bài học hàng loạt nếu có thay đổi thứ tự
+      if (hasOrderChanges && (finalSectionOrder.length > 0 || finalLessonOrder.length > 0)) {
+        await instructorService.reorderCurriculum(targetCourseId, {
+          sections: finalSectionOrder,
+          lessons: finalLessonOrder,
+        });
+      }
+
       return targetCourseId;
     },
     onSuccess: async (savedCourseId) => {
+      revokeVideoBlob();
+      setSignedPreviewUrl('');
       setHasCurriculumChanges(false);
+      setHasOrderChanges(false);
       setDeletedSectionIds([]);
       setDeletedLessonIds([]);
+
+      if (!isNew && savedCourseId) {
+        try {
+          const freshSyllabusRes: any = await sectionService.getSectionsByCourse(savedCourseId);
+          const rawFresh = freshSyllabusRes?.data ?? freshSyllabusRes;
+          const freshSections = Array.isArray(rawFresh) ? rawFresh : (rawFresh?.sections || []);
+          setCurriculumDraft(JSON.parse(JSON.stringify(freshSections)));
+        } catch {
+          // Fallback: invalidateQueries bên dưới sẽ đồng bộ lại cache
+        }
+      }
+
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
       queryClient.invalidateQueries({ queryKey: ['course-edit'] });
       queryClient.invalidateQueries({ queryKey: ['course-syllabus-edit'] });
       queryClient.invalidateQueries({ queryKey: ['explore-courses'] });
       queryClient.invalidateQueries({ queryKey: ['publishedCourses'] });
 
-      alert('Đã lưu toàn bộ thay đổi khóa học thành công!');
+      toast.success('Đã lưu toàn bộ thay đổi khóa học thành công!');
 
       if (isNew && savedCourseId) {
         navigate(`/instructor/courses/${savedCourseId}/edit`);
@@ -619,7 +878,7 @@ export function CourseEditor() {
       }
     },
     onError: (err: any) => {
-      alert(`Lỗi khi lưu: ${err?.response?.data?.error || err.message || 'Không thể lưu khóa học'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể lưu thay đổi khóa học');
     },
   });
 
@@ -627,48 +886,72 @@ export function CourseEditor() {
   const submitForReviewMutation = useMutation({
     mutationFn: () => instructorService.submitForReview(realCourseId!),
     onSuccess: async (res) => {
-      alert(res.message || 'Đã gửi yêu cầu phê duyệt khóa học thành công!');
+      toast.success(res.message || 'Đã gửi yêu cầu phê duyệt khóa học thành công!');
       await refetchCourse();
       queryClient.invalidateQueries({ queryKey: ['course-edit'] });
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-courses'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể gửi duyệt'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể gửi yêu cầu phê duyệt');
     },
   });
 
   const handleSubmitForReviewClick = () => {
     if (isNew) {
-      alert('Vui lòng nhấn "Lưu thay đổi" trước khi gửi phê duyệt!');
+      toast.warning('Vui lòng nhấn "Lưu thay đổi" trước khi gửi phê duyệt!');
       return;
     }
 
     if (hasAnyPendingChanges) {
-      alert('Bạn có các thay đổi chưa được lưu! Vui lòng nhấn "Lưu thay đổi" trước khi gửi yêu cầu phê duyệt.');
+      toast.warning('Bạn có các thay đổi chưa được lưu! Vui lòng nhấn "Lưu thay đổi" trước khi gửi yêu cầu phê duyệt.');
       return;
     }
 
     const totalLessons = curriculumDraft.reduce((acc, s) => acc + (s.lessons?.length || 0), 0);
     if (curriculumDraft.length === 0 || totalLessons === 0) {
-      alert('Khóa học phải có ít nhất 1 chương và 1 bài học trước khi gửi phê duyệt!');
+      toast.warning('Khóa học phải có ít nhất 1 chương và 1 bài học trước khi gửi phê duyệt!');
       return;
     }
 
-    if (window.confirm('Bạn có chắc chắn muốn gửi khóa học này để Ban Quản trị phê duyệt xuất bản không?')) {
-      submitForReviewMutation.mutate();
-    }
+    setEditorConfirm({
+      title: 'Gửi khóa học chờ phê duyệt',
+      description: 'Bạn có chắc chắn muốn gửi khóa học này để Ban Quản trị kiểm duyệt và xuất bản công khai không?',
+      confirmLabel: 'Gửi phê duyệt',
+      variant: 'primary',
+      onConfirm: () => {
+        setEditorConfirm(null);
+        submitForReviewMutation.mutate();
+      },
+    });
   };
 
   // Hạ xuống bản nháp
   const publishMutation = useMutation({
     mutationFn: () => instructorService.publishCourse(realCourseId!),
-    onSuccess: async () => {
+    onSuccess: async (res: any) => {
+      toast.success(res?.message || 'Đã hạ khóa học về trạng thái Bản nháp');
       await refetchCourse();
       queryClient.invalidateQueries({ queryKey: ['course-edit'] });
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
     },
+    onError: (err: any) => {
+      toast.error(parseErrorMessage(err) || 'Không thể hạ nháp khóa học');
+    },
   });
+
+  const handleUnpublishClick = () => {
+    setEditorConfirm({
+      title: 'Hạ khóa học xuống Bản nháp',
+      description: 'Khóa học sẽ tạm thời ẩn khỏi trang Khám phá cho tới khi bạn gửi phê duyệt lại. Học viên đã ghi danh vẫn tiếp tục học bình thường.',
+      confirmLabel: 'Xác nhận hạ nháp',
+      variant: 'warning',
+      onConfirm: () => {
+        setEditorConfirm(null);
+        publishMutation.mutate();
+      },
+    });
+  };
 
   if (!isNew && isLoadingCourse) {
     return (
@@ -711,6 +994,8 @@ export function CourseEditor() {
                         ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                         : courseData?.status === 'rejected'
                         ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                        : courseData?.status === 'archived'
+                        ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
                         : 'bg-slate-800 text-slate-300 border border-slate-700'
                     }`}
                   >
@@ -720,18 +1005,29 @@ export function CourseEditor() {
                       ? 'Chờ phê duyệt'
                       : courseData?.status === 'rejected'
                       ? 'Bị từ chối'
+                      : courseData?.status === 'archived'
+                      ? 'Đã lưu trữ'
                       : 'Bản nháp'}
                   </span>
+                  {Number(courseData?.totalDuration || 0) > 0 && (
+                    <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      {formatCourseDuration(courseData?.totalDuration)}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {!isNew && isPublished && (
-              <Link to={`/courses/${courseData?.slug}`} target="_blank">
+            {!isNew && courseData?.slug && (
+              <Link
+                to={isPublished ? `/courses/${courseData.slug}` : `/courses/${courseData.slug}/learn`}
+                target="_blank"
+              >
                 <Button variant="outline" size="sm" className="border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 rounded-xl text-xs h-8">
-                  <Eye className="w-4 h-4 mr-1" /> Xem
+                  <Eye className="w-4 h-4 mr-1" /> {isPublished ? 'Xem' : 'Xem thử'}
                 </Button>
               </Link>
             )}
@@ -759,7 +1055,7 @@ export function CourseEditor() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => publishMutation.mutate()}
+                onClick={handleUnpublishClick}
                 disabled={publishMutation.isPending}
                 className="rounded-xl font-semibold text-xs border-amber-500/40 text-amber-300 bg-amber-950/40 hover:bg-amber-900/60 h-8"
               >
@@ -1129,10 +1425,38 @@ export function CourseEditor() {
                           <span className="font-bold text-sm text-slate-900">
                             {secIdx + 1}. {section.title}
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1">
                             <span className="text-xs text-slate-500 font-normal mr-1">
                               {section.lessons?.length || 0} bài học
                             </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              disabled={secIdx === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveSection(secIdx, -1);
+                              }}
+                              className="h-7 w-7 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg disabled:opacity-30"
+                              title="Di chuyển chương lên"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              disabled={secIdx === curriculumDraft.length - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveSection(secIdx, 1);
+                              }}
+                              className="h-7 w-7 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg disabled:opacity-30"
+                              title="Di chuyển chương xuống"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -1184,7 +1508,7 @@ export function CourseEditor() {
                               </span>
                               {lesson.type === 'quiz' ? (
                                 <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-bold shrink-0">
-                                  Kiểm tra (≥ 90%)
+                                  Kiểm tra (≥ {lesson.quizPassingScore ?? 90}%)
                                 </span>
                               ) : lesson.isPreview ? (
                                 <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.2 rounded font-semibold shrink-0">
@@ -1194,6 +1518,28 @@ export function CourseEditor() {
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                disabled={lesIdx === 0}
+                                onClick={() => handleMoveLesson(section._id, lesIdx, -1)}
+                                className="h-7 w-7 text-slate-400 hover:text-blue-600 rounded-lg disabled:opacity-30"
+                                title="Di chuyển bài học lên"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                disabled={lesIdx === (section.lessons?.length || 1) - 1}
+                                onClick={() => handleMoveLesson(section._id, lesIdx, 1)}
+                                className="h-7 w-7 text-slate-400 hover:text-blue-600 rounded-lg disabled:opacity-30"
+                                title="Di chuyển bài học xuống"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1266,11 +1612,17 @@ export function CourseEditor() {
                                   className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-medium text-slate-800"
                                 >
                                   <option value="video">Bài giảng Video (YouTube / MP4)</option>
-                                  <option value="article">Bài đọc & Tài liệu (PDF / Text)</option>
+                                  <option value="article">Bài đọc & Tài liệu (PDF / DOCX / Text)</option>
+                                  {lessonType === 'document' && (
+                                    <option value="document">Tài liệu đính kèm (Định dạng Document)</option>
+                                  )}
+                                  {lessonType === 'text' && (
+                                    <option value="text">Bài đọc văn bản (Định dạng Text)</option>
+                                  )}
                                   <option value="quiz" disabled={hasExistingQuizInDraft}>
                                     {hasExistingQuizInDraft
                                       ? 'Bài kiểm tra (Quiz) - Đã có 1 bài trong khóa học'
-                                      : 'Bài kiểm tra trắc nghiệm (Quiz cuối khóa - Yêu cầu ≥ 90%)'}
+                                      : 'Bài kiểm tra trắc nghiệm (Quiz cuối khóa)'}
                                   </option>
                                 </select>
                               </div>
@@ -1298,38 +1650,54 @@ export function CourseEditor() {
                             {/* ── Nếu là bài kiểm tra Quiz ────────────────────────── */}
                             {lessonType === 'quiz' && (
                               <div className="space-y-4 bg-amber-50/50 border border-amber-200/80 rounded-2xl p-4">
-                                <div className="flex items-center justify-between">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                   <div>
                                     <h5 className="font-bold text-xs text-amber-900 flex items-center gap-1.5">
                                       <HelpCircle className="w-4 h-4 text-amber-600" />
                                       Bộ câu hỏi trắc nghiệm ({quizQuestions.length} câu)
                                     </h5>
                                     <span className="text-[11px] text-amber-700">
-                                      Học viên đạt từ <strong>90% điểm trở lên</strong> để hoàn thành bài kiểm tra và khóa học.
+                                      Học viên đạt từ <strong>{quizPassingScore}% điểm trở lên</strong> để hoàn thành bài kiểm tra.
                                     </span>
                                   </div>
 
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    onClick={() =>
-                                      setQuizQuestions((prev) => [
-                                        ...prev,
-                                        {
-                                          question: `Câu hỏi trắc nghiệm ${prev.length + 1}`,
-                                          options: ['Đáp án A', 'Đáp án B', 'Đáp án C', 'Đáp án D'],
-                                          correctOption: 0,
-                                          explanation: '',
-                                        },
-                                      ])
-                                    }
-                                    className="bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs h-7 px-2.5"
-                                  >
-                                    <Plus className="w-3.5 h-3.5 mr-1" /> Thêm câu hỏi
-                                  </Button>
+                                  <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-1.5 bg-white border border-amber-200 px-2.5 py-1 rounded-xl">
+                                      <label className="text-[11px] font-semibold text-amber-900 whitespace-nowrap">
+                                        Điểm đạt (%):
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={50}
+                                        max={100}
+                                        value={quizPassingScore}
+                                        onChange={(e) => setQuizPassingScore(Number(e.target.value))}
+                                        className="w-14 text-xs font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 text-center focus:outline-none"
+                                      />
+                                    </div>
+
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      onClick={() =>
+                                        setQuizQuestions((prev) => [
+                                          ...prev,
+                                          {
+                                            question: `Câu hỏi trắc nghiệm ${prev.length + 1}`,
+                                            options: ['Đáp án A', 'Đáp án B', 'Đáp án C', 'Đáp án D'],
+                                            correctOption: 0,
+                                            explanation: '',
+                                          },
+                                        ])
+                                      }
+                                      className="bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs h-7 px-2.5"
+                                    >
+                                      <Plus className="w-3.5 h-3.5 mr-1" /> Thêm câu hỏi
+                                    </Button>
+                                  </div>
                                 </div>
 
-                                <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+                                <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
                                   {quizQuestions.map((q, qIndex) => (
                                     <div key={qIndex} className="p-3.5 bg-white border border-amber-200 rounded-xl space-y-2.5">
                                       <div className="flex items-center justify-between gap-2">
@@ -1361,9 +1729,35 @@ export function CourseEditor() {
                                       />
 
                                       <div className="space-y-1.5 pt-1">
-                                        <span className="text-[10px] text-slate-500 font-semibold block">
-                                          Các đáp án lựa chọn (Click nút tròn để chọn đáp án đúng):
-                                        </span>
+                                        <div className="flex items-center justify-between">
+                                          <span className="text-[10px] text-slate-500 font-semibold">
+                                            Các đáp án lựa chọn (2–6 đáp án, chọn tròn cho đáp án đúng):
+                                          </span>
+                                          {q.options.length < 6 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setQuizQuestions((prev) =>
+                                                  prev.map((item, idx) =>
+                                                    idx === qIndex
+                                                      ? {
+                                                          ...item,
+                                                          options: [
+                                                            ...item.options,
+                                                            `Đáp án ${String.fromCharCode(65 + item.options.length)}`,
+                                                          ],
+                                                        }
+                                                      : item
+                                                  )
+                                                )
+                                              }
+                                              className="text-[11px] text-amber-700 hover:text-amber-900 font-semibold"
+                                            >
+                                              + Thêm đáp án
+                                            </button>
+                                          )}
+                                        </div>
+
                                         {q.options.map((opt, optIndex) => (
                                           <div key={optIndex} className="flex items-center gap-2">
                                             <input
@@ -1401,10 +1795,59 @@ export function CourseEditor() {
                                                   )
                                                 );
                                               }}
-                                              className="text-xs h-7 bg-slate-50 border-slate-200"
+                                              className="text-xs h-7 bg-slate-50 border-slate-200 flex-1"
                                             />
+                                            {q.options.length > 2 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setQuizQuestions((prev) =>
+                                                    prev.map((item, idx) => {
+                                                      if (idx !== qIndex) return item;
+                                                      const nextOptions = item.options.filter((_, oIdx) => oIdx !== optIndex);
+                                                      let nextCorrect = item.correctOption ?? 0;
+                                                      if (optIndex === nextCorrect) {
+                                                        nextCorrect = 0;
+                                                      } else if (optIndex < nextCorrect) {
+                                                        nextCorrect = nextCorrect - 1;
+                                                      }
+                                                      if (nextCorrect >= nextOptions.length) {
+                                                        nextCorrect = 0;
+                                                      }
+                                                      return {
+                                                        ...item,
+                                                        options: nextOptions,
+                                                        correctOption: nextCorrect,
+                                                      };
+                                                    })
+                                                  )
+                                                }
+                                                className="text-slate-400 hover:text-red-500 p-1"
+                                                title="Xóa đáp án này"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
                                           </div>
                                         ))}
+                                      </div>
+
+                                      <div className="pt-1">
+                                        <label className="text-[10px] text-slate-500 font-semibold block mb-1">
+                                          Giải thích đáp án (hiển thị sau khi học viên nộp bài - tùy chọn):
+                                        </label>
+                                        <Input
+                                          type="text"
+                                          placeholder="Giải thích ngắn gọn vì sao đáp án này đúng..."
+                                          value={q.explanation || ''}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setQuizQuestions((prev) =>
+                                              prev.map((item, idx) => (idx === qIndex ? { ...item, explanation: val } : item))
+                                            );
+                                          }}
+                                          className="text-xs h-7 bg-amber-50/40 border-amber-200/80"
+                                        />
                                       </div>
                                     </div>
                                   ))}
@@ -1432,7 +1875,11 @@ export function CourseEditor() {
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => setVideoSourceType('url')}
+                                      onClick={() => {
+                                        revokeVideoBlob();
+                                        setSignedPreviewUrl('');
+                                        setVideoSourceType('url');
+                                      }}
                                       className={`px-2.5 py-1 rounded-md transition-all ${
                                         videoSourceType === 'url'
                                           ? 'bg-white text-blue-600 shadow-sm'
@@ -1445,33 +1892,78 @@ export function CourseEditor() {
                                 </div>
 
                                 {videoSourceType === 'upload' ? (
-                                  videoUrl ? (
+                                  videoPreviewBlobUrl || videoUrl ? (
                                     <div className="space-y-2 bg-slate-900 rounded-xl p-3 border border-slate-800 text-white">
                                       <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-700">
                                         <div className="flex items-center gap-1.5 truncate">
                                           <FileVideo className="w-4 h-4 text-blue-400 shrink-0" />
                                           <span className="truncate font-medium">{videoFileName || 'Video bài giảng'}</span>
                                           <span className="text-[10px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full font-semibold">
-                                            Cloudflare R2
+                                            {isVideoUploading ? `Đang tải (${videoUploadProgress}%)` : 'Cloudflare R2'}
                                           </span>
+                                          {videoDuration ? (
+                                            <span className="text-[10px] text-slate-400 font-normal">
+                                              ({Math.floor(videoDuration / 60)}:{String(videoDuration % 60).padStart(2, '0')})
+                                            </span>
+                                          ) : null}
                                         </div>
                                         <div className="flex items-center gap-2 shrink-0">
-                                          <label className="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1 rounded-lg cursor-pointer border border-slate-700 transition-colors">
-                                            Đổi video khác
-                                            <input type="file" accept="video/*" className="hidden" onChange={handleVideoUpload} />
-                                          </label>
+                                          {isVideoUploading ? (
+                                            <button
+                                              type="button"
+                                              onClick={handleCancelVideoUpload}
+                                              className="text-[11px] bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded-lg font-semibold transition-colors"
+                                            >
+                                              Hủy tải lên
+                                            </button>
+                                          ) : (
+                                            <label className="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1 rounded-lg cursor-pointer border border-slate-700 transition-colors">
+                                              Đổi video khác
+                                              <input type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" className="hidden" onChange={handleVideoUpload} />
+                                            </label>
+                                          )}
                                         </div>
                                       </div>
 
-                                      {/* Trình phát xem trước video trực tiếp trong Editor */}
+                                      {isVideoUploading && (
+                                        <div className="space-y-1">
+                                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                                            <div
+                                              className="h-full bg-blue-500 transition-all duration-200"
+                                              style={{ width: `${videoUploadProgress}%` }}
+                                            />
+                                          </div>
+                                          <p className="text-[10px] text-slate-400 text-right">
+                                            Đang tải lên Cloudflare R2: {videoUploadProgress}%
+                                          </p>
+                                        </div>
+                                      )}
+
+                                      {/* Trình phát xem trước video trực tiếp trong Editor (ưu tiên Blob URL cục bộ hoặc Signed Stream URL để không dính 403) */}
                                       <div className="aspect-video w-full rounded-lg overflow-hidden bg-black max-h-[220px]">
-                                        <video
-                                          controls
-                                          className="w-full h-full object-contain"
-                                          src={videoUrl.startsWith('http') || videoUrl.startsWith('/') ? videoUrl : `/api/v1/media/${videoUrl}`}
-                                        >
-                                          Trình duyệt không hỗ trợ xem trước video.
-                                        </video>
+                                        {videoPreviewBlobUrl || signedPreviewUrl || videoUrl.startsWith('http') ? (
+                                          <video
+                                            controls
+                                            className="w-full h-full object-contain"
+                                            src={
+                                              videoPreviewBlobUrl ||
+                                              signedPreviewUrl ||
+                                              (videoUrl.startsWith('http') || videoUrl.startsWith('/') ? videoUrl : `/api/v1/media/${videoUrl}`)
+                                            }
+                                            onLoadedMetadata={(e) => {
+                                              const dur = Math.round(e.currentTarget.duration);
+                                              if (Number.isFinite(dur) && dur > 0) {
+                                                setVideoDuration(dur);
+                                              }
+                                            }}
+                                          >
+                                            Trình duyệt không hỗ trợ xem trước video.
+                                          </video>
+                                        ) : (
+                                          <div className="w-full h-full min-h-[140px] flex items-center justify-center text-xs text-slate-400 px-4 text-center">
+                                            Video đã được lưu an toàn trên Cloudflare R2. Bạn có thể bấm &ldquo;Xem thử&rdquo; khóa học để phát qua luồng Stream bảo mật.
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   ) : (
@@ -1521,7 +2013,7 @@ export function CourseEditor() {
                                   </div>
                                 )}
                               </div>
-                            ) : lessonType === 'article' && (
+                            ) : (lessonType === 'article' || lessonType === 'document' || lessonType === 'text') && (
                               <div className="space-y-3">
                                 <div className="flex items-center justify-between">
                                   <label className="font-semibold text-slate-700 block">Hình thức bài đọc / Tài liệu</label>
@@ -1561,16 +2053,16 @@ export function CourseEditor() {
                                         </div>
                                         <label className="text-[11px] text-blue-600 hover:underline cursor-pointer">
                                           Thay file khác
-                                          <input type="file" accept=".pdf,.doc,.docx,.txt" className="hidden" onChange={handleDocFileUpload} />
+                                          <input type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={handleDocFileUpload} />
                                         </label>
                                       </div>
                                     ) : (
                                       <div className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-xl p-5 text-center bg-white">
                                         <Paperclip className="w-6 h-6 mx-auto text-slate-400 mb-1" />
-                                        <p className="text-xs font-medium text-slate-700">Tải lên tài liệu học tập (PDF, DOCX, TXT)</p>
+                                        <p className="text-xs font-medium text-slate-700">Tải lên tài liệu học tập (PDF, DOCX, TXT - tối đa 20MB)</p>
                                         <label className="mt-2 inline-block cursor-pointer bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold">
                                           {isDocUploading ? `Đang tải (${docUploadProgress}%)...` : 'Chọn file tài liệu'}
-                                          <input type="file" accept=".pdf,.doc,.docx,.txt" className="hidden" onChange={handleDocFileUpload} />
+                                          <input type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={handleDocFileUpload} />
                                         </label>
                                       </div>
                                     )}
@@ -1643,6 +2135,52 @@ export function CourseEditor() {
           </div>
         )}
       </main>
+
+      {/* ── Modal Xác nhận Thao tác trong CourseEditor ────────────────── */}
+      {editorConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="font-bold text-base text-slate-900">{editorConfirm.title}</h3>
+              <button
+                type="button"
+                onClick={() => setEditorConfirm(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {editorConfirm.description}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setEditorConfirm(null)}
+                className="rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Quay lại
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={editorConfirm.onConfirm}
+                className={`rounded-xl text-xs font-semibold text-white ${
+                  editorConfirm.variant === 'danger'
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : editorConfirm.variant === 'warning'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                {editorConfirm.confirmLabel}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -7,10 +7,10 @@ import { ROLES } from '@/common/constants/roles';
 import discussionRoutes from '../discussions/discussion.route';
 
 // mergeParams: true allows access to req.params.sectionId from parent route
-const router = Router({ mergeParams: true });
+const router: Router = Router({ mergeParams: true });
 
-// Public routes (Optional Auth depending on preview logic)
-router.get('/', LessonController.getBySection);
+// Public routes (Optional Auth to enforce enrollment/ownership & hide paid content)
+router.get('/', protectOptional, LessonController.getBySection);
 
 // Get signed video stream URL (15-minute token, checks Enrollment / Instructor / Admin / Preview in DB)
 router.get('/:id/stream', protectOptional, LessonController.getStreamInfo);

@@ -74,8 +74,13 @@ export const isSectionInstructor = async (
       res.status(404).json({ error: 'Section not found' }); return;
     }
     const course = section.courseId as any;
+    const sectionCourseId = course?._id ? course._id.toString() : course?.toString?.();
+    if (req.params.courseId && sectionCourseId && req.params.courseId !== sectionCourseId) {
+      res.status(404).json({ error: 'Section does not belong to this course' });
+      return;
+    }
     const isAdmin = req.user?.role === 'admin' || req.user?.role === 'super_admin';
-    if (!isAdmin && course.instructorId.toString() !== req.user?.userId) {
+    if (!isAdmin && course?.instructorId?.toString() !== req.user?.userId) {
       res.status(403).json({ error: 'Not authorized for this section' }); return;
     }
     next();

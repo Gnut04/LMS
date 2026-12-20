@@ -4,6 +4,7 @@
 
 import { Types } from 'mongoose';
 import { Quiz, IQuiz, IQuizQuestion } from './quiz.model';
+import { QuizAttempt } from './quizAttempt.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Course } from '../courses/course.model';
 import { User } from '../users/user.model';
@@ -153,6 +154,38 @@ export class QuizService {
       throw Errors.forbidden('Bạn không có quyền chỉnh sửa bài kiểm tra của khóa học này');
     }
 
+    if (data.passingScore !== undefined) {
+      const scoreNum = Number(data.passingScore);
+      if (!Number.isFinite(scoreNum) || scoreNum < 50 || scoreNum > 100) {
+        throw Errors.badRequest('Điểm đạt (passingScore) phải nằm trong khoảng từ 50% đến 100%.');
+      }
+    }
+
+    if (!Array.isArray(data.questions) || data.questions.length === 0) {
+      throw Errors.badRequest('Bài kiểm tra phải có ít nhất 1 câu hỏi.');
+    }
+
+    for (let i = 0; i < data.questions.length; i++) {
+      const q = data.questions[i];
+      if (!q?.question || !String(q.question).trim()) {
+        throw Errors.badRequest(`Câu hỏi số ${i + 1} không được để trống nội dung.`);
+      }
+      if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 6) {
+        throw Errors.badRequest(`Câu hỏi số ${i + 1} phải có từ 2 đến 6 lựa chọn đáp án.`);
+      }
+      if (q.options.some((opt) => !String(opt ?? '').trim())) {
+        throw Errors.badRequest(`Các lựa chọn đáp án của câu hỏi số ${i + 1} không được để trống.`);
+      }
+      if (
+        typeof q.correctOption !== 'number' ||
+        !Number.isInteger(q.correctOption) ||
+        q.correctOption < 0 ||
+        q.correctOption >= q.options.length
+      ) {
+        throw Errors.badRequest(`Đáp án đúng của câu hỏi số ${i + 1} không hợp lệ.`);
+      }
+    }
+
     let quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
 
     if (quiz) {
@@ -198,23 +231,44 @@ export class QuizService {
       explanation?: string;
     }>;
   }> {
+    if (!lessonId || !/^[0-9a-fA-F]{24}$/.test(lessonId)) {
+      throw Errors.badRequest('Mã bài học không hợp lệ');
+    }
+
     const quiz = await Quiz.findOne({ lessonId: new Types.ObjectId(lessonId) });
     if (!quiz || quiz.questions.length === 0) {
-      throw new Error('Bài kiểm tra không tồn tại hoặc chưa có câu hỏi nào');
+      throw Errors.notFound('Bài kiểm tra');
     }
 
     const course = await Course.findById(quiz.courseId);
-    if (!course) throw new Error('Không tìm thấy thông tin khóa học');
+    if (!course) throw Errors.notFound('Khóa học');
     const user = await User.findById(userId);
-    if (!user) throw new Error('Không tìm thấy thông tin người dùng');
+    if (!user) throw Errors.notFound('Người dùng');
 
     if (user.role === 'admin' || (user.role as string) === 'super_admin') {
-      throw new Error('Tài khoản Quản trị viên chỉ có quyền kiểm duyệt đề thi và không tham gia làm bài thi tính điểm học viên.');
+      throw Errors.forbidden(
+        'Tài khoản Quản trị viên chỉ có quyền kiểm duyệt đề thi và không tham gia làm bài thi tính điểm học viên.'
+      );
     }
 
     // Chặn giảng viên tự nộp bài thi cho khóa học do chính mình giảng dạy
     if (course.instructorId && course.instructorId.toString() === userId) {
-      throw new Error('Giảng viên không thể tự nộp bài thi cho khóa học của chính mình.');
+      throw Errors.forbidden('Giảng viên không thể tự nộp bài thi cho khóa học của chính mình.');
+    }
+
+    // Bắt buộc học viên phải có Enrollment hợp lệ (active hoặc completed, chưa hết hạn) trước khi chấm điểm & trả đáp án
+    const now = new Date();
+    const validEnrollment = await Enrollment.findOne({
+      userId,
+      courseId: course._id,
+      status: { $in: ['active', 'completed'] },
+      $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+    }).lean();
+
+    if (!validEnrollment) {
+      throw Errors.forbidden(
+        'Bạn cần đăng ký khóa học để tham gia làm và nộp bài kiểm tra đánh giá.'
+      );
     }
 
     let correctCount = 0;
@@ -242,6 +296,30 @@ export class QuizService {
 
     const scorePercentage = Math.round((correctCount / totalQuestions) * 100);
     const passed = scorePercentage >= (quiz.passingScore || 90);
+
+    // Lưu lịch sử lượt làm Quiz vào QuizAttempt để phục vụ Learning Analytics
+    const attemptNumber = (await QuizAttempt.countDocuments({ userId, quizId: quiz._id })) + 1;
+    const attemptAnswers = detailedResults.map((r) => ({
+      questionId: Types.ObjectId.isValid(r.questionId)
+        ? new Types.ObjectId(r.questionId)
+        : new Types.ObjectId(),
+      answer: r.userOption,
+      isCorrect: r.isCorrect,
+      pointsEarned: r.isCorrect ? 1 : 0,
+    }));
+
+    await QuizAttempt.create({
+      userId: new Types.ObjectId(userId),
+      quizId: quiz._id,
+      courseId: quiz.courseId,
+      lessonId: quiz.lessonId,
+      answers: attemptAnswers,
+      score: scorePercentage,
+      passed,
+      startedAt: now,
+      completedAt: new Date(),
+      attemptNumber,
+    });
 
     if (passed) {
       // Đánh dấu bài học đã hoàn thành và tự động tính lại tiến độ khóa học

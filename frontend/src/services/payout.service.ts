@@ -27,7 +27,7 @@ export interface PayoutItem {
   instructorShareRate: number;
   netAmount: number;
   bankInfo: BankInfo;
-  status: 'pending' | 'approved' | 'rejected' | 'completed';
+  status: 'pending' | 'approved' | 'rejected' | 'completed' | 'cancelled';
   adminNote?: string;
   processedBy?: {
     _id: string;
@@ -59,6 +59,7 @@ export interface CourseBreakdownItem {
 
 export interface InstructorRevenueAnalytics {
   totalStudents: number;
+  totalEnrollments?: number;
   totalGrossSales: number;
   instructorShareRate: number;
   platformFeeRate: number;
@@ -69,6 +70,37 @@ export interface InstructorRevenueAnalytics {
   availableBalance: number;
   coursesBreakdown: CourseBreakdownItem[];
   payoutsHistory: PayoutItem[];
+}
+
+export interface InstructorTransactionItem {
+  _id: string;
+  enrolledAt: string;
+  studentName: string;
+  studentEmail: string;
+  courseId: string;
+  courseTitle: string;
+  courseSlug: string;
+  grossAmount: number;
+  platformFee: number;
+  instructorEarned: number;
+  status: 'active' | 'completed';
+}
+
+export interface InstructorTransactionsResponse {
+  transactions: InstructorTransactionItem[];
+  courses: Array<{ _id: string; title: string; slug: string; price: number }>;
+  summary: {
+    totalTransactions: number;
+    totalGross: number;
+    totalPlatformFee: number;
+    totalInstructorEarned: number;
+  };
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
 }
 
 export const payoutService = {
@@ -83,12 +115,51 @@ export const payoutService = {
   },
 
   /**
-   * Giảng viên: Tạo yêu cầu rút tiền
+   * Giảng viên: Xem sao kê giao dịch trả phí (phân trang, lọc theo khóa học)
    */
-  requestPayout: async (data: { amount: number; bankInfo: BankInfo }) => {
+  getInstructorTransactions: async (params?: { page?: number; limit?: number; courseId?: string }) => {
+    const search = new URLSearchParams();
+    if (params?.page) search.set('page', String(params.page));
+    if (params?.limit) search.set('limit', String(params.limit));
+    if (params?.courseId && params.courseId !== 'all') search.set('courseId', params.courseId);
+    const qs = search.toString();
+    const res = await apiClient.get<any, { success: boolean; data: InstructorTransactionsResponse }>(
+      `/payouts/instructor/transactions${qs ? `?${qs}` : ''}`
+    );
+    return res.data;
+  },
+
+  /**
+   * Giảng viên: Tạo yêu cầu rút tiền (kèm x-idempotency-key chống gửi trùng)
+   */
+  requestPayout: async (
+    data: { amount: number; bankInfo: BankInfo },
+    idempotencyKey?: string
+  ) => {
+    const key =
+      idempotencyKey ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `payout-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
     const res = await apiClient.post<any, { success: boolean; message: string; data: PayoutItem }>(
       '/payouts/instructor/request',
-      data
+      data,
+      {
+        headers: {
+          'x-idempotency-key': key,
+        },
+      }
+    );
+    return res;
+  },
+
+  /**
+   * Giảng viên: Hủy yêu cầu rút tiền đang ở trạng thái pending
+   */
+  cancelPayout: async (payoutId: string) => {
+    const res = await apiClient.patch<any, { success: boolean; message: string; data: PayoutItem }>(
+      `/payouts/instructor/${payoutId}/cancel`
     );
     return res;
   },

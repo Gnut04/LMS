@@ -1,6 +1,9 @@
+import { Types } from 'mongoose';
 import { Review } from './review.model';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
+import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
 
 export class ReviewService {
   /**
@@ -84,6 +87,7 @@ export class ReviewService {
     const [reviews, total, allReviews] = await Promise.all([
       Review.find({ courseId })
         .populate('userId', 'profile.firstName profile.lastName avatar email role')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(Number(limit))
@@ -128,5 +132,180 @@ export class ReviewService {
     const courseId = await this.resolveCourseId(courseIdOrSlug);
     const review = await Review.findOne({ userId, courseId }).lean();
     return review;
+  }
+
+  /**
+   * Trung tâm Quản lý Đánh giá (Reviews Center) cho Giảng viên
+   */
+  static async getInstructorReviews(
+    instructorId: string,
+    query: {
+      courseId?: string;
+      rating?: number;
+      replied?: 'true' | 'false' | 'all';
+      page?: number;
+      limit?: number;
+    }
+  ) {
+    const courses = await Course.find({ instructorId })
+      .select('_id title slug thumbnail')
+      .lean();
+
+    const ownedCourseIds = courses.map((c) => c._id.toString());
+    let targetCourseIds = ownedCourseIds;
+
+    if (query.courseId && query.courseId !== 'all') {
+      if (!ownedCourseIds.includes(query.courseId)) {
+        return {
+          reviews: [],
+          courses,
+          summary: { totalAll: 0, repliedCount: 0, unrepliedCount: 0, averageRating: 0 },
+          pagination: { total: 0, page: Number(query.page) || 1, limit: Number(query.limit) || 15, totalPages: 0 },
+        };
+      }
+      targetCourseIds = [query.courseId];
+    }
+
+    if (targetCourseIds.length === 0) {
+      return {
+        reviews: [],
+        courses: [],
+        summary: { totalAll: 0, repliedCount: 0, unrepliedCount: 0, averageRating: 0 },
+        pagination: { total: 0, page: Number(query.page) || 1, limit: Number(query.limit) || 15, totalPages: 0 },
+      };
+    }
+
+    const baseFilter: any = { courseId: { $in: targetCourseIds } };
+    const allMatchingCourseReviews = await Review.find(baseFilter)
+      .select('rating instructorReply')
+      .lean();
+
+    const totalAll = allMatchingCourseReviews.length;
+    const repliedCount = allMatchingCourseReviews.filter(
+      (r) => Boolean(r.instructorReply?.content?.trim())
+    ).length;
+    const unrepliedCount = totalAll - repliedCount;
+    const averageRating =
+      totalAll > 0
+        ? Number(
+            (
+              allMatchingCourseReviews.reduce((acc, r) => acc + (r.rating || 0), 0) / totalAll
+            ).toFixed(1)
+          )
+        : 0;
+
+    const filter: any = { ...baseFilter };
+    if (query.rating && Number(query.rating) >= 1 && Number(query.rating) <= 5) {
+      filter.rating = Math.round(Number(query.rating));
+    }
+    if (query.replied === 'true') {
+      filter['instructorReply.content'] = { $exists: true, $nin: [null, ''] };
+    } else if (query.replied === 'false') {
+      filter.$or = [
+        { instructorReply: null },
+        { instructorReply: { $exists: false } },
+        { 'instructorReply.content': { $in: [null, ''] } },
+      ];
+    }
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 15));
+    const skip = (page - 1) * limit;
+
+    const [reviews, total] = await Promise.all([
+      Review.find(filter)
+        .populate('userId', 'profile.firstName profile.lastName avatar email role')
+        .populate('courseId', 'title slug thumbnail')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Review.countDocuments(filter),
+    ]);
+
+    return {
+      reviews,
+      courses,
+      summary: {
+        totalAll,
+        repliedCount,
+        unrepliedCount,
+        averageRating,
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Giảng viên phản hồi chính thức đánh giá của học viên (Chống IDOR)
+   */
+  static async replyToReview(
+    instructorId: string,
+    userRole: string,
+    courseId: string,
+    reviewId: string,
+    content: string
+  ) {
+    if (!courseId || !/^[0-9a-fA-F]{24}$/.test(courseId)) {
+      throw Errors.badRequest('Mã khóa học không hợp lệ');
+    }
+    if (!reviewId || !/^[0-9a-fA-F]{24}$/.test(reviewId)) {
+      throw Errors.badRequest('Mã đánh giá không hợp lệ');
+    }
+
+    const trimmed = typeof content === 'string' ? content.trim() : '';
+    if (!trimmed) {
+      throw Errors.badRequest('Nội dung phản hồi đánh giá không được để trống');
+    }
+    if (trimmed.length > 1000) {
+      throw Errors.badRequest('Nội dung phản hồi không được vượt quá 1000 ký tự');
+    }
+
+    const course = await Course.findById(courseId).select('title slug instructorId').lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+
+    const isAdmin = userRole === 'admin' || userRole === 'super_admin';
+    if (!isAdmin && course.instructorId.toString() !== instructorId) {
+      throw Errors.forbidden('Bạn không có quyền phản hồi đánh giá của khóa học này');
+    }
+
+    // Kiểm tra reviewId thực sự thuộc đúng courseId
+    const review = await Review.findOne({ _id: reviewId, courseId });
+    if (!review) {
+      throw Errors.notFound('Đánh giá không tồn tại trong khóa học này');
+    }
+
+    review.instructorReply = {
+      content: trimmed,
+      repliedAt: new Date(),
+      repliedBy: new Types.ObjectId(instructorId),
+    };
+    await review.save();
+
+    if (review.userId.toString() !== instructorId) {
+      await NotificationService.createNotification({
+        userId: review.userId.toString(),
+        title: 'Giảng viên đã phản hồi đánh giá của bạn',
+        message: `Giảng viên khóa học "${course.title}" vừa gửi phản hồi cho đánh giá của bạn.`,
+        type: 'system',
+        link: `/courses/${course.slug}`,
+      });
+    }
+
+    const populated = await Review.findById(review._id)
+      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('courseId', 'title slug thumbnail')
+      .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
+      .lean();
+
+    return populated;
   }
 }

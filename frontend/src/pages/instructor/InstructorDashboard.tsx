@@ -2,7 +2,11 @@ import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, Link } from 'react-router-dom';
 import { instructorService } from '@/services/instructor.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Header } from '@/components/Header';
+import { InstructorSubNav } from '@/components/InstructorSubNav';
+import { formatCourseDuration } from '@/utils/duration';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -21,76 +25,105 @@ import {
   XCircle,
   Send,
   AlertCircle,
-  Wallet
+  Wallet,
+  Archive,
+  X
 } from 'lucide-react';
 import { removeVietnameseTones } from '@/lib/utils';
+
+type ConfirmModalState =
+  | { type: 'delete'; courseId: string; title: string; enrollmentCount: number }
+  | { type: 'submit'; courseId: string; title: string }
+  | null;
 
 export function InstructorDashboard() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'pending_review' | 'draft' | 'rejected'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'published' | 'pending_review' | 'draft' | 'rejected' | 'archived'
+  >('all');
+  const [confirmModal, setConfirmModal] = useState<ConfirmModalState>(null);
 
-  // Lấy dữ liệu khóa học và số liệu giảng viên
+  // Lấy dữ liệu khóa học và số liệu giảng viên (chu kỳ 30s tránh chạm ngưỡng Rate Limit 429)
   const { data, isLoading, refetch: refetchInstructorCourses } = useQuery({
     queryKey: ['instructor-courses'],
     queryFn: () => instructorService.getMyCourses(),
-    refetchInterval: 4000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   const responseData = (data as any)?.data;
   const courses: any[] = responseData?.courses || [];
   const stats = responseData?.stats || {
     totalCourses: 0,
+    activeCoursesCount: 0,
+    archivedCoursesCount: 0,
     totalStudents: 0,
+    totalEnrollments: 0,
+    totalGrossRevenue: 0,
+    totalNetRevenue: 0,
     totalRevenue: 0,
-    averageRating: 5.0,
+    hasRatings: false,
+    averageRating: 0,
   };
 
   // Mutation gửi yêu cầu phê duyệt
   const submitForReviewMutation = useMutation({
     mutationFn: (courseId: string) => instructorService.submitForReview(courseId),
     onSuccess: async (res) => {
-      alert(res.message || 'Đã gửi yêu cầu phê duyệt khóa học tới Ban Quản trị!');
+      setConfirmModal(null);
+      toast.success(res.message || 'Đã gửi yêu cầu phê duyệt khóa học tới Ban Quản trị!');
       await refetchInstructorCourses();
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể gửi duyệt'}`);
+      setConfirmModal(null);
+      toast.error(parseErrorMessage(err) || 'Không thể gửi yêu cầu phê duyệt khóa học.');
     },
   });
 
-  // Mutation xóa khóa học
+  // Mutation xóa / lưu trữ khóa học
   const deleteMutation = useMutation({
     mutationFn: (courseId: string) => instructorService.deleteCourse(courseId),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      setConfirmModal(null);
+      if (res?.isArchived) {
+        toast.warning(
+          res.message || 'Khóa học đã có học viên nên được chuyển sang trạng thái Đã lưu trữ (Archived).'
+        );
+      } else {
+        toast.success(res?.message || 'Đã xóa khóa học thành công.');
+      }
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
       queryClient.invalidateQueries({ queryKey: ['publishedCourses'] });
       queryClient.invalidateQueries({ queryKey: ['explore-courses'] });
     },
+    onError: (err: any) => {
+      setConfirmModal(null);
+      toast.error(parseErrorMessage(err) || 'Không thể xóa khóa học.');
+    },
   });
 
-  const handleDelete = (courseId: string, title: string) => {
-    if (window.confirm(`Bạn có chắc chắn muốn xóa khóa học "${title}"? Thao tác này không thể hoàn tác.`)) {
-      deleteMutation.mutate(courseId);
-    }
+  const handleDelete = (courseId: string, title: string, enrollmentCount = 0) => {
+    setConfirmModal({ type: 'delete', courseId, title, enrollmentCount });
   };
 
   const handleSubmitForReview = (courseId: string, title: string) => {
-    if (window.confirm(`Bạn có chắc chắn muốn gửi khóa học "${title}" để Ban Quản trị phê duyệt xuất bản?`)) {
-      submitForReviewMutation.mutate(courseId);
-    }
+    setConfirmModal({ type: 'submit', courseId, title });
   };
 
   // Lọc tìm kiếm không dấu và theo trạng thái
   const filteredCourses = useMemo(() => {
     return courses.filter((c) => {
-      // Lọc trạng thái
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (statusFilter === 'all') {
+        if (c.status === 'archived') return false;
+      } else if (c.status !== statusFilter) {
+        return false;
+      }
 
-      // Lọc từ khóa
       if (searchQuery.trim()) {
         const qNorm = removeVietnameseTones(searchQuery);
         const titleNorm = removeVietnameseTones(c.title);
@@ -102,9 +135,17 @@ export function InstructorDashboard() {
     });
   }, [courses, statusFilter, searchQuery]);
 
+  const activeNonArchivedCount = courses.filter((c) => c.status !== 'archived').length;
+  const archivedCount = courses.filter((c) => c.status === 'archived').length;
+  const hasAnyRating =
+    Boolean(stats.hasRatings) || courses.some((c) => (c.ratingCount || 0) > 0 && (c.rating || 0) > 0);
+  const netRevenueValue = stats.totalNetRevenue ?? stats.totalRevenue ?? 0;
+  const grossRevenueValue = stats.totalGrossRevenue ?? stats.totalRevenue ?? 0;
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
       <Header />
+      <InstructorSubNav />
 
       {/* ── Hero & Studio Banner ────────────────────────────────────────── */}
       <section className="bg-slate-900 text-white py-10 px-4 border-b border-slate-800">
@@ -149,8 +190,10 @@ export function InstructorDashboard() {
                 <span>Khóa học của tôi</span>
                 <Layers className="w-4 h-4 text-blue-400" />
               </div>
-              <span className="text-2xl font-bold text-white block">{stats.totalCourses}</span>
-              <span className="text-[11px] text-slate-500 mt-1 block">Khóa học đã tạo</span>
+              <span className="text-2xl font-bold text-white block">{activeNonArchivedCount}</span>
+              <span className="text-[11px] text-slate-500 mt-1 block">
+                {archivedCount > 0 ? `+${archivedCount} khóa học đã lưu trữ` : 'Khóa học đang hoạt động'}
+              </span>
             </div>
 
             <div className="bg-slate-800/90 border border-slate-700/80 p-5 rounded-2xl">
@@ -166,13 +209,15 @@ export function InstructorDashboard() {
 
             <div className="bg-slate-800/90 border border-slate-700/80 p-5 rounded-2xl">
               <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
-                <span>Tổng doanh thu</span>
+                <span>Doanh thu thực nhận (80%)</span>
                 <DollarSign className="w-4 h-4 text-amber-400" />
               </div>
               <span className="text-2xl font-bold text-amber-400 block">
-                {new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(stats.totalRevenue)}
+                {new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(netRevenueValue)}
               </span>
-              <span className="text-[11px] text-slate-500 mt-1 block">Doanh số tích lũy</span>
+              <span className="text-[11px] text-slate-500 mt-1 block">
+                Doanh số gộp (100%): {new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(grossRevenueValue)}
+              </span>
             </div>
 
             <div className="bg-slate-800/90 border border-slate-700/80 p-5 rounded-2xl">
@@ -180,8 +225,12 @@ export function InstructorDashboard() {
                 <span>Đánh giá trung bình</span>
                 <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
               </div>
-              <span className="text-2xl font-bold text-white block">{stats.averageRating.toFixed(1)} / 5.0</span>
-              <span className="text-[11px] text-slate-500 mt-1 block">Dựa trên đánh giá học viên</span>
+              <span className="text-2xl font-bold text-white block">
+                {hasAnyRating ? `${Number(stats.averageRating || 0).toFixed(1)} / 5.0` : 'Chưa có'}
+              </span>
+              <span className="text-[11px] text-slate-500 mt-1 block">
+                {hasAnyRating ? 'Dựa trên đánh giá thực tế' : 'Chưa có đánh giá từ học viên'}
+              </span>
             </div>
           </div>
         </div>
@@ -201,7 +250,7 @@ export function InstructorDashboard() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Tất cả ({courses.length})
+              Tất cả ({activeNonArchivedCount})
             </button>
             <button
               onClick={() => setStatusFilter('published')}
@@ -242,6 +291,16 @@ export function InstructorDashboard() {
               }`}
             >
               Bị từ chối ({courses.filter((c) => c.status === 'rejected').length})
+            </button>
+            <button
+              onClick={() => setStatusFilter('archived')}
+              className={`px-3.5 py-2 rounded-lg transition-all whitespace-nowrap ${
+                statusFilter === 'archived'
+                  ? 'bg-white text-purple-800 shadow-sm font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Đã lưu trữ ({archivedCount})
             </button>
           </div>
 
@@ -303,9 +362,10 @@ export function InstructorDashboard() {
                     const isPublished = c.status === 'published';
                     const isPending = c.status === 'pending_review';
                     const isRejected = c.status === 'rejected';
+                    const isArchived = c.status === 'archived';
                     const isDraft = c.status === 'draft' || !c.status;
 
-                    const priceFormatted = c.isFree
+                    const priceFormatted = c.isFree || Number(c.price || 0) === 0
                       ? 'Miễn phí'
                       : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(c.price);
 
@@ -326,7 +386,9 @@ export function InstructorDashboard() {
                                 {c.title}
                               </p>
                               <span className="text-[11px] text-slate-400 block mt-0.5">
-                                {c.totalLessons || 0} bài giảng • {c.level || 'Cơ bản'}
+                                {c.totalLessons || 0} bài giảng
+                                {Number(c.totalDuration || 0) > 0 ? ` • ${formatCourseDuration(c.totalDuration)}` : ''}
+                                {' • '}{c.level || 'Cơ bản'}
                               </span>
 
                               {/* Rejection Reason Notice */}
@@ -371,6 +433,10 @@ export function InstructorDashboard() {
                             <span className="inline-flex items-center gap-1 bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
                               <XCircle className="w-3 h-3 text-red-600" /> Bị từ chối
                             </span>
+                          ) : isArchived ? (
+                            <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 border border-purple-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
+                              <Archive className="w-3 h-3 text-purple-600" /> Đã lưu trữ
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
                               Bản nháp
@@ -382,15 +448,17 @@ export function InstructorDashboard() {
                         <td className="py-4 px-6 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             {/* Edit Curriculum */}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => navigate(`/instructor/courses/${c._id}/edit`)}
-                              className="rounded-lg h-8 px-2.5 text-xs font-semibold border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-600"
-                              title="Soạn thảo nội dung bài giảng"
-                            >
-                              <Edit className="w-3.5 h-3.5 mr-1" /> Soạn bài
-                            </Button>
+                            {!isArchived && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => navigate(`/instructor/courses/${c._id}/edit`)}
+                                className="rounded-lg h-8 px-2.5 text-xs font-semibold border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-600"
+                                title="Soạn thảo nội dung bài giảng"
+                              >
+                                <Edit className="w-3.5 h-3.5 mr-1" /> Soạn bài
+                              </Button>
+                            )}
 
                             {/* Gửi phê duyệt cho Draft hoặc Rejected */}
                             {(isDraft || isRejected) && (
@@ -405,30 +473,32 @@ export function InstructorDashboard() {
                               </Button>
                             )}
 
-                            {/* Xem trang khóa học (Eye icon) */}
-                            <Link to={`/courses/${c.slug}`} target="_blank">
+                            {/* Xem / Xem thử khóa học */}
+                            <Link to={isPublished ? `/courses/${c.slug}` : `/courses/${c.slug}/learn`} target="_blank">
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 className="rounded-lg h-8 px-2 text-xs font-medium text-slate-500 hover:text-blue-600 hover:bg-blue-50"
-                                title="Xem trang khóa học"
+                                title={isPublished ? 'Xem trang khóa học' : 'Xem thử phòng học (Inspector Mode)'}
                               >
                                 <Eye className="w-3.5 h-3.5 mr-1" />
-                                <span>Xem</span>
+                                <span>{isPublished ? 'Xem' : 'Xem thử'}</span>
                               </Button>
                             </Link>
 
-                            {/* Xóa khóa học (Trash icon) */}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleDelete(c._id, c.title)}
-                              disabled={deleteMutation.isPending}
-                              className="rounded-lg h-8 px-2 text-xs text-slate-400 hover:text-red-600 hover:bg-red-50"
-                              title="Xóa khóa học"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </Button>
+                            {/* Xóa / Lưu trữ khóa học */}
+                            {!isArchived && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleDelete(c._id, c.title, c.enrollmentCount || 0)}
+                                disabled={deleteMutation.isPending}
+                                className="rounded-lg h-8 px-2 text-xs text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                title={(c.enrollmentCount || 0) > 0 ? 'Chuyển vào lưu trữ' : 'Xóa khóa học'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -440,6 +510,81 @@ export function InstructorDashboard() {
           </div>
         )}
       </main>
+
+      {/* ── Modal Xác nhận Gửi duyệt / Xóa / Lưu trữ Khóa học ───────────── */}
+      {confirmModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 relative space-y-4">
+            <button
+              onClick={() => setConfirmModal(null)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 p-1 rounded-full hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <h3 className="text-base font-bold text-slate-900 pr-6">
+              {confirmModal.type === 'submit'
+                ? 'Xác nhận gửi phê duyệt khóa học'
+                : confirmModal.enrollmentCount > 0
+                ? 'Chuyển khóa học vào Lưu trữ (Archived)'
+                : 'Xác nhận xóa khóa học'}
+            </h3>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {confirmModal.type === 'submit' ? (
+                <>
+                  Bạn có chắc chắn muốn gửi khóa học <strong>"{confirmModal.title}"</strong> tới Ban Quản trị để xét duyệt xuất bản?
+                </>
+              ) : confirmModal.enrollmentCount > 0 ? (
+                <>
+                  Khóa học <strong>"{confirmModal.title}"</strong> đang có{' '}
+                  <strong>{confirmModal.enrollmentCount} học viên</strong> đã ghi danh. Hệ thống sẽ chuyển khóa học sang trạng thái{' '}
+                  <strong>Đã lưu trữ</strong> (ẩn khỏi trang Khám phá nhưng vẫn bảo toàn quyền học cho học viên cũ).
+                </>
+              ) : (
+                <>
+                  Bạn có chắc chắn muốn xóa vĩnh viễn khóa học nháp <strong>"{confirmModal.title}"</strong>? Thao tác này không thể hoàn tác.
+                </>
+              )}
+            </p>
+
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setConfirmModal(null)}
+                className="rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                disabled={submitForReviewMutation.isPending || deleteMutation.isPending}
+                onClick={() => {
+                  if (confirmModal.type === 'submit') {
+                    submitForReviewMutation.mutate(confirmModal.courseId);
+                  } else {
+                    deleteMutation.mutate(confirmModal.courseId);
+                  }
+                }}
+                className={`rounded-xl text-xs font-semibold text-white px-5 ${
+                  confirmModal.type === 'submit'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {submitForReviewMutation.isPending || deleteMutation.isPending
+                  ? 'Đang xử lý...'
+                  : confirmModal.type === 'submit'
+                  ? 'Xác nhận gửi duyệt'
+                  : confirmModal.enrollmentCount > 0
+                  ? 'Chuyển vào Lưu trữ'
+                  : 'Xóa vĩnh viễn'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

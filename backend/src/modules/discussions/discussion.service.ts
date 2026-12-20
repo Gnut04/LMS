@@ -3,6 +3,7 @@ import { Course } from '../courses/course.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { NotificationService } from '../notifications/notification.service';
+import { Errors } from '../../common/errors/AppError';
 
 export class DiscussionService {
   /**
@@ -151,5 +152,150 @@ export class DiscussionService {
     });
 
     return { success: true, message: 'Đã xóa thảo luận thành công' };
+  }
+
+  /**
+   * Trung tâm Hỏi đáp (Inbox) dành cho Giảng viên:
+   * Liệt kê câu hỏi gốc trên tất cả khóa học thuộc giảng viên, lọc theo courseId & trạng thái trả lời
+   */
+  static async getInstructorInbox(
+    instructorId: string,
+    query: {
+      courseId?: string;
+      status?: 'unanswered' | 'answered' | 'all';
+      page?: number;
+      limit?: number;
+    }
+  ) {
+    const courses = await Course.find({ instructorId })
+      .select('_id title slug')
+      .lean();
+
+    const ownedCourseIds = courses.map((c) => c._id.toString());
+    let targetCourseIds = ownedCourseIds;
+
+    if (query.courseId && query.courseId !== 'all') {
+      if (!ownedCourseIds.includes(query.courseId)) {
+        return {
+          items: [],
+          courses,
+          summary: { totalAll: 0, unansweredCount: 0, answeredCount: 0 },
+          pagination: { total: 0, page: Number(query.page) || 1, limit: Number(query.limit) || 15, totalPages: 0 },
+        };
+      }
+      targetCourseIds = [query.courseId];
+    }
+
+    if (targetCourseIds.length === 0) {
+      return {
+        items: [],
+        courses: [],
+        summary: { totalAll: 0, unansweredCount: 0, answeredCount: 0 },
+        pagination: { total: 0, page: Number(query.page) || 1, limit: Number(query.limit) || 15, totalPages: 0 },
+      };
+    }
+
+    const rootQuestions = await Discussion.find({
+      courseId: { $in: targetCourseIds },
+      parentId: null,
+    })
+      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('courseId', 'title slug instructorId')
+      .populate('lessonId', 'title order')
+      .sort({ isPinned: -1, createdAt: -1 })
+      .lean();
+
+    const questionIds = rootQuestions.map((q) => q._id);
+    const replies =
+      questionIds.length > 0
+        ? await Discussion.find({ parentId: { $in: questionIds } })
+            .populate('userId', 'profile.firstName profile.lastName avatar email role')
+            .sort({ createdAt: 1 })
+            .lean()
+        : [];
+
+    const enriched = rootQuestions.map((q: any) => {
+      const qReplies = replies.filter((r) => r.parentId?.toString() === q._id.toString());
+      const courseOwnerId = q.courseId?.instructorId?.toString() || instructorId;
+      const isAnswered = qReplies.some((r: any) => {
+        const replyUid = r.userId?._id?.toString() || r.userId?.toString();
+        const replyRole = r.userId?.role;
+        return replyUid === courseOwnerId || replyRole === 'admin' || replyRole === 'super_admin';
+      });
+      return {
+        ...q,
+        replies: qReplies,
+        replyCount: qReplies.length,
+        isAnswered,
+      };
+    });
+
+    const totalAll = enriched.length;
+    const answeredCount = enriched.filter((item) => item.isAnswered).length;
+    const unansweredCount = totalAll - answeredCount;
+
+    const statusFilter = query.status || 'all';
+    const filtered =
+      statusFilter === 'unanswered'
+        ? enriched.filter((item) => !item.isAnswered)
+        : statusFilter === 'answered'
+        ? enriched.filter((item) => item.isAnswered)
+        : enriched;
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 15));
+    const total = filtered.length;
+    const start = (page - 1) * limit;
+    const items = filtered.slice(start, start + limit);
+
+    return {
+      items,
+      courses,
+      summary: {
+        totalAll,
+        unansweredCount,
+        answeredCount,
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Ghim / bỏ ghim câu hỏi gốc (chỉ Giảng viên sở hữu khóa học hoặc Admin)
+   */
+  static async togglePinDiscussion(userId: string, userRole: string, discussionId: string) {
+    if (!discussionId || !/^[0-9a-fA-F]{24}$/.test(discussionId)) {
+      throw Errors.badRequest('Mã thảo luận không hợp lệ');
+    }
+
+    const discussion = await Discussion.findById(discussionId);
+    if (!discussion) {
+      throw Errors.notFound('Thảo luận');
+    }
+
+    if (discussion.parentId) {
+      throw Errors.badRequest('Chỉ có thể ghim câu hỏi gốc, không thể ghim phản hồi con');
+    }
+
+    const course = await Course.findById(discussion.courseId).select('instructorId').lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+
+    const isAdmin = userRole === 'admin' || userRole === 'super_admin';
+    const isOwner = course.instructorId.toString() === userId;
+    if (!isAdmin && !isOwner) {
+      throw Errors.forbidden('Bạn không có quyền ghim câu hỏi trong khóa học này');
+    }
+
+    discussion.isPinned = !discussion.isPinned;
+    await discussion.save();
+
+    return discussion;
   }
 }

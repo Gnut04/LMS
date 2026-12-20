@@ -50,6 +50,35 @@ export class UserController {
   }
 
   /**
+   * Đăng ký / gửi duyệt lại hồ sơ Giảng viên (giữ nguyên role student cho đến khi Admin duyệt)
+   */
+  static async applyInstructor(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.userId;
+      const result = await UserService.applyInstructor(userId, req.body || {});
+      res.status(200).json({
+        success: true,
+        message: 'Đã gửi hồ sơ đăng ký Giảng viên thành công. Vui lòng chờ Ban Quản trị xét duyệt.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Tìm kiếm danh sách Giảng viên công khai (hỗ trợ tiếng Việt có dấu/không dấu, phân trang, sắp xếp)
+   */
+  static async searchInstructors(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await UserService.searchInstructors(req.query);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Lấy thông tin hồ sơ công khai của một người dùng
    */
   static async getPublicProfile(req: Request, res: Response, next: NextFunction): Promise<void> {

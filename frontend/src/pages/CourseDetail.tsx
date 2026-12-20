@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
+import { formatCourseDuration } from '@/utils/duration';
 import { courseService } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
 import { enrollmentService } from '@/services/enrollment.service';
@@ -284,7 +285,11 @@ export function CourseDetail() {
               </div>
               <div className="flex items-center gap-1">
                 <Clock className="w-4 h-4" />
-                <span>Cập nhật mới nhất</span>
+                <span>
+                  {Number(course.totalDuration || 0) > 0
+                    ? `Thời lượng: ${formatCourseDuration(course.totalDuration)}`
+                    : 'Cập nhật mới nhất'}
+                </span>
               </div>
               <div className="flex items-center gap-1">
                 <BookOpen className="w-4 h-4" />
@@ -592,6 +597,22 @@ export function CourseDetail() {
                           <p className="text-xs sm:text-sm text-slate-600 mt-3 leading-relaxed pl-13">
                             {review.comment}
                           </p>
+                        )}
+
+                        {review.instructorReply?.content && (
+                          <div className="mt-3 ml-0 sm:ml-13 bg-blue-50/70 border border-blue-200/80 rounded-xl p-3.5 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold text-blue-900">Phản hồi từ Giảng viên</span>
+                              {review.instructorReply.repliedAt && (
+                                <span className="text-[11px] text-blue-600/80">
+                                  • {new Date(review.instructorReply.repliedAt).toLocaleDateString('vi-VN')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                              {review.instructorReply.content}
+                            </p>
+                          </div>
                         )}
                       </div>
                     );

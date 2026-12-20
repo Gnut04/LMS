@@ -53,6 +53,7 @@ export interface IUser extends Document {
   lastLoginIp?: string;
   // Trạng thái xét duyệt Giảng viên (chỉ dùng khi đăng ký với role instructor)
   instructorStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  instructorRejectionReason?: string | null;
   // Soft delete
   deletedAt?: Date;
   // Timestamps (added by mongoose)
@@ -134,6 +135,11 @@ const UserSchema = new Schema<IUser>(
       type: String,
       enum: ['none', 'pending', 'approved', 'rejected'],
       default: 'none',
+    },
+    instructorRejectionReason: {
+      type: String,
+      maxlength: 500,
+      default: null,
     },
 
     // Soft delete

@@ -5,8 +5,11 @@ import { Section } from '../sections/section.model';
 export class LessonController {
   static async getBySection(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const publicOnly = req.user?.role !== 'instructor' && req.user?.role !== 'admin' && req.user?.role !== 'super_admin';
-      const lessons = await LessonService.getLessonsBySectionId(req.params.sectionId as string, publicOnly);
+      const requester = req.user ? { userId: req.user.userId, role: req.user.role } : undefined;
+      const lessons = await LessonService.getLessonsBySectionId(
+        req.params.sectionId as string,
+        requester
+      );
       res.status(200).json({ success: true, data: lessons });
     } catch (error) {
       next(error);

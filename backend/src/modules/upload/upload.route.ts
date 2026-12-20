@@ -2,10 +2,12 @@ import { Router } from 'express';
 import multer from 'multer';
 import { UploadController } from './upload.controller';
 import { protect, protectOptional } from '../../middleware/auth.middleware';
+import { authorize } from '../../middleware/rbac.middleware';
+import { ROLES } from '../../common/constants/roles';
 
-const router = Router();
+const router: Router = Router();
 
-// Cấu hình Multer lưu vào memory buffer (tối đa 100MB cho video)
+// Cấu hình Multer lưu vào memory buffer (tối đa 100MB cho fallback upload)
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -13,6 +15,14 @@ const upload = multer({
     files: 1,
   },
 });
+
+// Endpoint cấp Presigned URL tải video lớn trực tiếp lên Cloudflare R2 (tối đa 2GB)
+router.post(
+  '/upload/presign-video',
+  protect,
+  authorize(ROLES.INSTRUCTOR, ROLES.ADMIN, ROLES.SUPER_ADMIN),
+  UploadController.presignVideoUpload
+);
 
 // Endpoint upload file lên Cloudflare R2 (Yêu cầu đăng nhập)
 router.post('/upload', protect, upload.single('file'), UploadController.uploadFile);

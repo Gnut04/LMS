@@ -36,7 +36,8 @@ export function AuthSync() {
     queryKey: ['auth-me'],
     queryFn: () => authService.getMe(),
     enabled: isAuthenticated && !!accessToken,
-    refetchInterval: 8000,
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,
   });

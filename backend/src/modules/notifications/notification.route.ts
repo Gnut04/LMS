@@ -6,7 +6,7 @@ import { Router } from 'express';
 import { NotificationController } from './notification.controller';
 import { protect } from '../../middleware/auth.middleware';
 
-const router = Router();
+const router: Router = Router();
 
 // Tất cả routes đều yêu cầu đăng nhập
 router.use(protect);
