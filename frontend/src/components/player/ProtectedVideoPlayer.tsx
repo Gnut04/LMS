@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { sectionService } from '@/services/section.service';
 import { useAuthStore } from '@/store/auth.store';
 import { Maximize2, Minimize2, RefreshCw, AlertTriangle } from 'lucide-react';
@@ -185,11 +185,12 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     };
   }, [fetchSignedStream, isAuthInitializing, isAuthenticated, accessToken]);
 
-  // 6. Khởi tạo HLS.js hoặc Native HLS / MP4 Stream và dọn dẹp chống Memory Leak
+  // 6. Khởi tạo HLS.js (lazy-loaded động) hoặc Native HLS / MP4 Stream và dọn dẹp chống Memory Leak
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamUrl) return;
 
+    let cancelled = false;
     const wasPlaying = !video.paused && !video.ended;
     const isHlsSource =
       streamType === 'hls' || streamUrl.toLowerCase().split('?')[0].endsWith('.m3u8');
@@ -216,62 +217,78 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     };
 
     if (isHlsSource) {
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          xhrSetup: (xhr) => {
-            xhr.withCredentials = true;
-            const accessToken = useAuthStore.getState().accessToken;
-            if (accessToken) {
-              xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-            }
-          },
-        });
-
-        hlsRef.current = hls;
-        hls.loadSource(streamUrl);
-        hls.attachMedia(video);
-
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          restorePlaybackTime();
-          video.play().catch(() => {});
-        });
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal) {
-            switch (data.type) {
-              case Hls.ErrorTypes.NETWORK_ERROR: {
-                const status = data.response?.code;
-                // Nếu Signed Token hết hạn (403/401), tự động xin token mới và giữ nguyên vị trí xem
-                if ((status === 403 || status === 401) && retryCountRef.current < 2) {
-                  retryCountRef.current += 1;
-                  fetchSignedStream(true);
-                } else if (retryCountRef.current < 3) {
-                  retryCountRef.current += 1;
-                  hls.startLoad();
-                } else {
-                  hls.destroy();
-                  setStreamError('Kết nối phát video bị gián đoạn. Vui lòng bấm Thử lại.');
-                }
-                break;
-              }
-              case Hls.ErrorTypes.MEDIA_ERROR:
-                hls.recoverMediaError();
-                break;
-              default:
-                hls.destroy();
-                setStreamError('Không thể giải mã luồng video bài giảng.');
-                break;
-            }
-          }
-        });
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        // Safari hỗ trợ Native HLS
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Safari hỗ trợ Native HLS — không cần tải hls.js
         video.src = streamUrl;
         video.addEventListener('loadedmetadata', restorePlaybackTime, { once: true });
       } else {
-        setStreamError('Trình duyệt của bạn không hỗ trợ phát định dạng HLS.');
+        (async () => {
+          try {
+            const { default: HlsCtor } = await import('hls.js');
+            if (cancelled) return;
+
+            if (!HlsCtor.isSupported()) {
+              setStreamError('Trình duyệt của bạn không hỗ trợ phát định dạng HLS.');
+              return;
+            }
+
+            const hls = new HlsCtor({
+              enableWorker: true,
+              lowLatencyMode: false,
+              xhrSetup: (xhr) => {
+                xhr.withCredentials = true;
+                const currentToken = useAuthStore.getState().accessToken;
+                if (currentToken) {
+                  xhr.setRequestHeader('Authorization', `Bearer ${currentToken}`);
+                }
+              },
+            });
+
+            hlsRef.current = hls;
+            hls.loadSource(streamUrl);
+            hls.attachMedia(video);
+
+            hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+              if (cancelled) return;
+              restorePlaybackTime();
+              video.play().catch(() => {});
+            });
+
+            hls.on(HlsCtor.Events.ERROR, (_event, data) => {
+              if (cancelled) return;
+              if (data.fatal) {
+                switch (data.type) {
+                  case HlsCtor.ErrorTypes.NETWORK_ERROR: {
+                    const status = data.response?.code;
+                    // Nếu Signed Token hết hạn (403/401), tự động xin token mới và giữ nguyên vị trí xem
+                    if ((status === 403 || status === 401) && retryCountRef.current < 2) {
+                      retryCountRef.current += 1;
+                      fetchSignedStream(true);
+                    } else if (retryCountRef.current < 3) {
+                      retryCountRef.current += 1;
+                      hls.startLoad();
+                    } else {
+                      hls.destroy();
+                      setStreamError('Kết nối phát video bị gián đoạn. Vui lòng bấm Thử lại.');
+                    }
+                    break;
+                  }
+                  case HlsCtor.ErrorTypes.MEDIA_ERROR:
+                    hls.recoverMediaError();
+                    break;
+                  default:
+                    hls.destroy();
+                    setStreamError('Không thể giải mã luồng video bài giảng.');
+                    break;
+                }
+              }
+            });
+          } catch {
+            if (!cancelled) {
+              setStreamError('Không thể nạp trình phát video HLS. Vui lòng thử tải lại trang.');
+            }
+          }
+        })();
       }
     } else {
       // MP4 / WebM với HTTP 206 Partial Content
@@ -280,6 +297,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     }
 
     return () => {
+      cancelled = true;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;

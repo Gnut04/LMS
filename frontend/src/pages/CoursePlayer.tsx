@@ -7,11 +7,13 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import DOMPurify from 'dompurify';
 import { courseService } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
 import { enrollmentService } from '@/services/enrollment.service';
 import { discussionService, type DiscussionItem } from '@/services/discussion.service';
 import { quizService, type QuizSubmitResult } from '@/services/quiz.service';
+import { parseErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
@@ -58,6 +60,23 @@ export function CoursePlayer() {
   // State cho bài kiểm tra Quiz
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizResult, setQuizResult] = useState<QuizSubmitResult | null>(null);
+
+  // Modal xác nhận xóa thảo luận (thay window.confirm)
+  const [deletingDiscussion, setDeletingDiscussion] = useState<{
+    id: string;
+    kind: 'question' | 'reply';
+  } | null>(null);
+
+  const resolveSafeFileUrl = (rawUrl?: string | null): string | null => {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    if (/^(javascript|vbscript|data):/i.test(trimmed)) return null;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+      return trimmed;
+    }
+    return `/api/v1/media/${trimmed.replace(/^\/+/, '')}`;
+  };
 
   // 2. Lấy thông tin khóa học
   const { data: courseData, isLoading: isLoadingCourse } = useQuery({
@@ -156,6 +175,19 @@ export function CoursePlayer() {
       (!isAuthenticated || !!accessToken),
   });
 
+  // 7b. Lấy lịch sử làm bài Quiz của chính học viên (không gọi ở chế độ Inspector của Admin/Giảng viên)
+  const { data: quizAttemptsData } = useQuery({
+    queryKey: ['lesson-quiz-attempts', currentLesson?._id],
+    queryFn: () => quizService.getMyAttempts(currentLesson!._id),
+    enabled:
+      currentLesson?.type === 'quiz' &&
+      !!currentLesson?._id &&
+      isAuthenticated &&
+      !!accessToken &&
+      !isAuthInitializing &&
+      !isInspectorMode,
+  });
+
   // Reset câu trả lời khi đổi bài học
   useEffect(() => {
     setQuizAnswers({});
@@ -169,6 +201,7 @@ export function CoursePlayer() {
       setQuizResult(res);
       queryClient.invalidateQueries({ queryKey: ['player-progress'] });
       queryClient.invalidateQueries({ queryKey: ['enrolledCourses'] });
+      queryClient.invalidateQueries({ queryKey: ['lesson-quiz-attempts', currentLesson?._id] });
     },
     onError: (err: any) => {
       toast.error(`Lỗi nộp bài: ${err?.response?.data?.error || err.message}`);
@@ -230,7 +263,12 @@ export function CoursePlayer() {
   const deleteDiscussionMutation = useMutation({
     mutationFn: (discussionId: string) => discussionService.deleteDiscussion(discussionId),
     onSuccess: () => {
+      setDeletingDiscussion(null);
+      toast.success('Đã xóa thảo luận thành công.');
       refetchDiscussions();
+    },
+    onError: (err: any) => {
+      toast.error(parseErrorMessage(err) || 'Không thể xóa thảo luận.');
     },
   });
 
@@ -551,6 +589,70 @@ export function CoursePlayer() {
                         </div>
                       ) : null}
 
+                      {/* Lịch sử làm bài của chính học viên (ẩn ở chế độ Inspector) */}
+                      {!isInspectorMode && quizAttemptsData && quizAttemptsData.summary.totalAttempts > 0 && (
+                        <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-white">Lịch sử làm bài của bạn</span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  quizAttemptsData.summary.hasPassed
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                }`}
+                              >
+                                {quizAttemptsData.summary.hasPassed ? 'Đã đạt' : 'Chưa đạt'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                              <span>
+                                Số lần làm:{' '}
+                                <strong className="text-slate-200">
+                                  {quizAttemptsData.summary.totalAttempts}
+                                </strong>
+                              </span>
+                              <span>
+                                Điểm cao nhất:{' '}
+                                <strong className="text-emerald-400">
+                                  {quizAttemptsData.summary.bestScore}%
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="divide-y divide-slate-800/80 max-h-40 overflow-y-auto pr-1">
+                            {quizAttemptsData.attempts.map((att) => (
+                              <div
+                                key={att._id}
+                                className="py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-bold text-slate-300">
+                                    Lần #{att.attemptNumber}
+                                  </span>
+                                  <span
+                                    className={`font-bold ${
+                                      att.passed ? 'text-emerald-400' : 'text-amber-400'
+                                    }`}
+                                  >
+                                    {att.score}%
+                                  </span>
+                                  {att.totalQuestions > 0 && (
+                                    <span className="text-slate-400">
+                                      ({att.correctCount}/{att.totalQuestions} câu đúng)
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-slate-500">
+                                  {new Date(att.completedAt || att.createdAt).toLocaleString('vi-VN')}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Kết quả sau khi nộp bài */}
                       {quizResult && (
                         <div
@@ -757,46 +859,39 @@ export function CoursePlayer() {
                     <h2 className="text-xl sm:text-2xl font-bold text-white">{currentLesson.title}</h2>
                   </div>
 
-                  {currentLesson.content?.fileUrl && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      {(() => {
-                        const rawUrl = currentLesson.content.fileUrl;
-                        const resolvedUrl = rawUrl.startsWith('http://') || rawUrl.startsWith('https://') || rawUrl.startsWith('/')
-                          ? rawUrl
-                          : `/api/v1/media/${rawUrl}`;
-                        return (
-                          <>
-                            <a
-                              href={resolvedUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition-colors"
-                              title="Mở tài liệu trong tab mới"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              Mở tab mới
-                            </a>
-                            <a
-                              href={resolvedUrl}
-                              download={currentLesson.content.fileName || 'tai-lieu'}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              Tải về
-                            </a>
-                          </>
-                        );
-                      })()}
-                    </div>
-                  )}
+                  {currentLesson.content?.fileUrl && (() => {
+                    const resolvedUrl = resolveSafeFileUrl(currentLesson.content.fileUrl);
+                    if (!resolvedUrl) return null;
+                    return (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <a
+                          href={resolvedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition-colors"
+                          title="Mở tài liệu trong tab mới"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Mở tab mới
+                        </a>
+                        <a
+                          href={resolvedUrl}
+                          download={currentLesson.content.fileName || 'tai-lieu'}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Tải về
+                        </a>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Inline Document Reader Viewer */}
                 {currentLesson.content?.fileUrl && (() => {
                   const rawUrl = currentLesson.content.fileUrl;
-                  const resolvedUrl = rawUrl.startsWith('http://') || rawUrl.startsWith('https://') || rawUrl.startsWith('/')
-                    ? rawUrl
-                    : `/api/v1/media/${rawUrl}`;
+                  const resolvedUrl = resolveSafeFileUrl(rawUrl);
+                  if (!resolvedUrl) return null;
                   const fileName = currentLesson.content.fileName || rawUrl;
                   const lowerName = fileName.toLowerCase();
                   const isPdf = lowerName.endsWith('.pdf') || resolvedUrl.toLowerCase().includes('.pdf');
@@ -885,7 +980,11 @@ export function CoursePlayer() {
                     </h3>
                     <div
                       className="prose prose-invert max-w-none text-slate-300 leading-relaxed text-sm bg-slate-900/70 p-6 rounded-2xl border border-slate-800"
-                      dangerouslySetInnerHTML={{ __html: currentLesson.content.text }}
+                      dangerouslySetInnerHTML={{
+                        __html: DOMPurify.sanitize(currentLesson.content.text, {
+                          ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/)/i,
+                        }),
+                      }}
                     />
                   </div>
                 ) : !currentLesson.content?.fileUrl ? (
@@ -1107,11 +1206,9 @@ export function CoursePlayer() {
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                onClick={() => {
-                                  if (window.confirm('Bạn có chắc chắn muốn xóa câu hỏi này?')) {
-                                    deleteDiscussionMutation.mutate(question._id);
-                                  }
-                                }}
+                                onClick={() =>
+                                  setDeletingDiscussion({ id: question._id, kind: 'question' })
+                                }
                                 className="h-7 w-7 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"
                                 title="Xóa câu hỏi"
                               >
@@ -1244,11 +1341,9 @@ export function CoursePlayer() {
                                         <Button
                                           variant="ghost"
                                           size="icon"
-                                          onClick={() => {
-                                            if (window.confirm('Xóa phản hồi này?')) {
-                                              deleteDiscussionMutation.mutate(reply._id);
-                                            }
-                                          }}
+                                          onClick={() =>
+                                            setDeletingDiscussion({ id: reply._id, kind: 'reply' })
+                                          }
                                           className="h-6 w-6 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md"
                                           title="Xóa phản hồi"
                                         >
@@ -1366,6 +1461,44 @@ export function CoursePlayer() {
           </div>
         </aside>
       </div>
+
+      {/* Modal xác nhận xóa câu hỏi / phản hồi Q&A (Dark-mode đồng bộ CoursePlayer) */}
+      {deletingDiscussion && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 text-slate-100">
+            <h3 className="text-sm font-bold text-white">
+              {deletingDiscussion.kind === 'question'
+                ? 'Xác nhận xóa câu hỏi'
+                : 'Xác nhận xóa phản hồi'}
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {deletingDiscussion.kind === 'question'
+                ? 'Bạn có chắc chắn muốn xóa câu hỏi này? Toàn bộ phản hồi bên dưới câu hỏi cũng sẽ bị xóa và không thể hoàn tác.'
+                : 'Bạn có chắc chắn muốn xóa phản hồi này? Hành động này không thể hoàn tác.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setDeletingDiscussion(null)}
+                className="text-xs text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl"
+              >
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={deleteDiscussionMutation.isPending}
+                onClick={() => deleteDiscussionMutation.mutate(deletingDiscussion.id)}
+                className="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-xl px-4"
+              >
+                {deleteDiscussionMutation.isPending ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

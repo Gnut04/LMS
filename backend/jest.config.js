@@ -16,7 +16,7 @@ module.exports = {
     '<rootDir>/tests/**/*.spec.ts',
   ],
 
-  // TypeScript transformation
+  // TypeScript & ESM node_modules transformation (for sanitize-html -> htmlparser2 ESM deps)
   transform: {
     '^.+\\.ts$': [
       'ts-jest',
@@ -25,7 +25,22 @@ module.exports = {
         compiler: require.resolve('typescript', { paths: [__dirname] }),
       },
     ],
+    '^.+\\.m?js$': [
+      'ts-jest',
+      {
+        tsconfig: {
+          allowJs: true,
+          esModuleInterop: true,
+          module: 'commonjs',
+          target: 'es2022',
+        },
+        compiler: require.resolve('typescript', { paths: [__dirname] }),
+      },
+    ],
   },
+  transformIgnorePatterns: [
+    'node_modules[\\\\/](?!(htmlparser2|domhandler|domelementtype|domutils|dom-serializer|entities|parse-srcset)[\\\\/])',
+  ],
 
   // Path aliases (mirrors tsconfig paths)
   moduleNameMapper: {

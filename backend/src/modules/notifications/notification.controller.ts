@@ -7,14 +7,27 @@ import { NotificationService } from './notification.service';
 
 export class NotificationController {
   /**
-   * Lấy danh sách thông báo của user hiện tại
+   * Lấy danh sách thông báo của user hiện tại (hỗ trợ phân trang + lọc unreadOnly, tương thích ngược)
    */
   static async getMyNotifications(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const userId = req.user!.userId;
-      const limit = req.query.limit ? Number(req.query.limit) : 30;
-      const notifications = await NotificationService.getUserNotifications(userId, limit);
-      res.status(200).json({ success: true, data: notifications });
+      const page = req.query.page ? Number(req.query.page) : 1;
+      const limit = req.query.limit ? Number(req.query.limit) : 20;
+      const unreadOnly = req.query.unreadOnly === 'true' || req.query.unreadOnly === '1';
+
+      const result = await NotificationService.getUserNotifications(userId, {
+        page,
+        limit,
+        unreadOnly,
+      });
+
+      res.status(200).json({
+        success: true,
+        data: result.notifications,
+        pagination: result.pagination,
+        unreadCount: result.unreadCount,
+      });
     } catch (error) {
       next(error);
     }

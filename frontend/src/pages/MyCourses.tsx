@@ -15,7 +15,8 @@ import {
   Award, 
   GraduationCap,
   ArrowRight,
-  Search
+  Search,
+  Receipt
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { removeVietnameseTones } from '@/lib/utils';
@@ -97,6 +98,18 @@ export function MyCourses() {
               <p className="text-slate-400 text-sm mt-1 max-w-xl">
                 Tiếp tục hoàn thiện các bài giảng đang học và theo dõi lộ trình phát triển kỹ năng của bạn.
               </p>
+              <div className="mt-4">
+                <Link to="/my-orders">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white rounded-xl text-xs font-semibold h-8"
+                  >
+                    <Receipt className="w-3.5 h-3.5 mr-1.5 text-blue-400" />
+                    Lịch sử đơn hàng
+                  </Button>
+                </Link>
+              </div>
             </div>
 
             {/* Quick Metrics */}

@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type AdminUserItem } from '@/services/admin.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { useAuthStore } from '@/store/auth.store';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -15,16 +17,29 @@ export function AdminUsers() {
   const { user: currentAdmin } = useAuthStore();
   const isCurrentUserSuperAdmin = (currentAdmin?.role as string) === 'super_admin';
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedRole, setSelectedRole] = useState('all');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [page, setPage] = useState(1);
+  const [userConfirm, setUserConfirm] = useState<
+    | { type: 'role'; targetUser: AdminUserItem; newRole: string }
+    | { type: 'ban'; targetUser: AdminUserItem; nextBanned: boolean }
+    | null
+  >(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // Fetch users
   const { data, isLoading } = useQuery({
-    queryKey: ['admin-users', searchQuery, selectedRole, selectedStatus, page],
+    queryKey: ['admin-users', debouncedSearch, selectedRole, selectedStatus, page],
     queryFn: () =>
       adminService.getUsers({
-        q: searchQuery,
+        q: debouncedSearch || undefined,
         role: selectedRole,
         status: selectedStatus,
         page,
@@ -41,12 +56,14 @@ export function AdminUsers() {
     mutationFn: ({ userId, role }: { userId: string; role: string }) =>
       adminService.updateUserRole(userId, role),
     onSuccess: (res) => {
-      alert(res.message || 'Cập nhật vai trò thành công');
+      setUserConfirm(null);
+      toast.success(res.message || 'Cập nhật vai trò thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể đổi vai trò'}`);
+      setUserConfirm(null);
+      toast.error(parseErrorMessage(err) || 'Không thể đổi vai trò người dùng');
     },
   });
 
@@ -55,27 +72,24 @@ export function AdminUsers() {
     mutationFn: ({ userId, isBanned }: { userId: string; isBanned: boolean }) =>
       adminService.toggleUserBan(userId, isBanned),
     onSuccess: (res) => {
-      alert(res.message || 'Thao tác thành công');
+      setUserConfirm(null);
+      toast.success(res.message || 'Thao tác thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể thực hiện thao tác'}`);
+      setUserConfirm(null);
+      toast.error(parseErrorMessage(err) || 'Không thể thực hiện thao tác');
     },
   });
 
   const handleRoleChange = (targetUser: AdminUserItem, newRole: string) => {
     if (targetUser.role === newRole) return;
-    if (window.confirm(`Bạn có chắc chắn muốn chuyển vai trò của "${targetUser.email}" sang "${newRole.toUpperCase()}"?`)) {
-      updateRoleMutation.mutate({ userId: targetUser._id, role: newRole });
-    }
+    setUserConfirm({ type: 'role', targetUser, newRole });
   };
 
   const handleToggleBan = (targetUser: AdminUserItem) => {
     const isCurrentlyBanned = targetUser.status === 'banned';
-    const actionText = isCurrentlyBanned ? 'mở khóa' : 'khóa';
-    if (window.confirm(`Bạn có chắc chắn muốn ${actionText} tài khoản "${targetUser.email}"?`)) {
-      toggleBanMutation.mutate({ userId: targetUser._id, isBanned: !isCurrentlyBanned });
-    }
+    setUserConfirm({ type: 'ban', targetUser, nextBanned: !isCurrentlyBanned });
   };
 
   return (
@@ -284,6 +298,73 @@ export function AdminUsers() {
           </div>
         )}
       </div>
+
+      {/* Modal xác nhận đổi vai trò / khóa tài khoản */}
+      {userConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              {userConfirm.type === 'role'
+                ? 'Xác nhận thay đổi vai trò'
+                : userConfirm.nextBanned
+                ? 'Xác nhận khóa tài khoản'
+                : 'Xác nhận mở khóa tài khoản'}
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {userConfirm.type === 'role' ? (
+                <>
+                  Bạn có chắc chắn muốn chuyển vai trò của <strong>{userConfirm.targetUser.email}</strong> sang{' '}
+                  <strong>{userConfirm.newRole.toUpperCase()}</strong>? Toàn bộ phiên đăng nhập cũ của tài khoản này sẽ bị thu hồi.
+                </>
+              ) : userConfirm.nextBanned ? (
+                <>
+                  Bạn có chắc chắn muốn khóa tài khoản <strong>{userConfirm.targetUser.email}</strong>? Người dùng sẽ bị đăng xuất khỏi toàn bộ thiết bị ngay lập tức.
+                </>
+              ) : (
+                <>
+                  Bạn có chắc chắn muốn mở khóa tài khoản <strong>{userConfirm.targetUser.email}</strong>?
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setUserConfirm(null)}
+                className="text-xs rounded-xl"
+              >
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={updateRoleMutation.isPending || toggleBanMutation.isPending}
+                onClick={() => {
+                  if (userConfirm.type === 'role') {
+                    updateRoleMutation.mutate({
+                      userId: userConfirm.targetUser._id,
+                      role: userConfirm.newRole,
+                    });
+                  } else {
+                    toggleBanMutation.mutate({
+                      userId: userConfirm.targetUser._id,
+                      isBanned: userConfirm.nextBanned,
+                    });
+                  }
+                }}
+                className={`text-xs font-semibold rounded-xl px-4 text-white ${
+                  userConfirm.type === 'ban' && userConfirm.nextBanned
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                Xác nhận
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

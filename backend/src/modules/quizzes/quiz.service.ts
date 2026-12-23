@@ -217,6 +217,7 @@ export class QuizService {
     lessonId: string,
     userAnswers: Record<string, number> // { [questionId or index]: selectedOptionIndex }
   ): Promise<{
+    attemptNumber: number;
     scorePercentage: number;
     passed: boolean;
     correctCount: number;
@@ -297,12 +298,12 @@ export class QuizService {
     const scorePercentage = Math.round((correctCount / totalQuestions) * 100);
     const passed = scorePercentage >= (quiz.passingScore || 90);
 
-    // Lưu lịch sử lượt làm Quiz vào QuizAttempt để phục vụ Learning Analytics
-    const attemptNumber = (await QuizAttempt.countDocuments({ userId, quizId: quiz._id })) + 1;
+    // Lưu lịch sử lượt làm Quiz vào QuizAttempt để phục vụ Learning Analytics & lịch sử học viên
+    const attemptNumber = (await QuizAttempt.countDocuments({ userId, lessonId: quiz.lessonId })) + 1;
     const attemptAnswers = detailedResults.map((r) => ({
       questionId: Types.ObjectId.isValid(r.questionId)
         ? new Types.ObjectId(r.questionId)
-        : new Types.ObjectId(),
+        : r.questionId,
       answer: r.userOption,
       isCorrect: r.isCorrect,
       pointsEarned: r.isCorrect ? 1 : 0,
@@ -315,6 +316,8 @@ export class QuizService {
       lessonId: quiz.lessonId,
       answers: attemptAnswers,
       score: scorePercentage,
+      correctCount,
+      totalQuestions,
       passed,
       startedAt: now,
       completedAt: new Date(),
@@ -350,11 +353,51 @@ export class QuizService {
     }
 
     return {
+      attemptNumber,
       scorePercentage,
       passed,
       correctCount,
       totalQuestions,
       detailedResults,
     };
+  }
+
+  /**
+   * Lấy lịch sử làm bài kiểm tra Quiz của chính học viên đang đăng nhập (chống IDOR tuyệt đối)
+   */
+  static async getMyQuizAttempts(userId: string, lessonId: string) {
+    if (!lessonId || !Types.ObjectId.isValid(lessonId)) {
+      throw Errors.badRequest('ID bài học không hợp lệ');
+    }
+
+    const userObjectId = new Types.ObjectId(userId);
+    const lessonObjectId = new Types.ObjectId(lessonId);
+
+    const [attempts, summaryAgg] = await Promise.all([
+      QuizAttempt.find({ userId: userObjectId, lessonId: lessonObjectId })
+        .sort({ attemptNumber: -1, createdAt: -1 })
+        .limit(20)
+        .select('_id attemptNumber score passed correctCount totalQuestions completedAt createdAt')
+        .lean(),
+      QuizAttempt.aggregate([
+        { $match: { userId: userObjectId, lessonId: lessonObjectId } },
+        {
+          $group: {
+            _id: null,
+            totalAttempts: { $sum: 1 },
+            bestScore: { $max: '$score' },
+            hasPassed: { $max: { $cond: ['$passed', 1, 0] } },
+          },
+        },
+      ]),
+    ]);
+
+    const summary = {
+      totalAttempts: summaryAgg[0]?.totalAttempts || 0,
+      bestScore: summaryAgg[0]?.bestScore || 0,
+      hasPassed: Boolean(summaryAgg[0]?.hasPassed),
+    };
+
+    return { attempts, summary };
   }
 }

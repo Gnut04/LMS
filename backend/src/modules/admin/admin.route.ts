@@ -13,6 +13,16 @@ router.use(authorize(ROLES.ADMIN, ROLES.SUPER_ADMIN));
 // Thống kê hệ thống
 router.get('/stats', AdminController.getStats);
 
+// Nhật ký kiểm toán (chỉ Super Admin)
+router.get('/audit-logs', authorize(ROLES.SUPER_ADMIN), AdminController.getAuditLogs);
+
+// Quản lý đơn hàng & hoàn tiền
+router.get('/orders', AdminController.getOrders);
+router.post('/orders/:id/refund', AdminController.refundOrder);
+
+// Kiểm duyệt đánh giá khóa học
+router.delete('/reviews/:id', AdminController.deleteReview);
+
 // Quản lý & kiểm duyệt khóa học
 router.get('/courses', AdminController.getCourses);
 router.patch('/courses/:id/approve', AdminController.approveCourse);
@@ -27,6 +37,7 @@ router.patch('/users/:id/ban', AdminController.toggleUserBan);
 // Quản lý danh mục
 router.get('/categories/:id/courses', AdminController.getCategoryCourses);
 router.post('/categories', AdminController.createCategory);
+router.patch('/categories/:id/reassign-and-delete', AdminController.reassignAndDeleteCategory);
 router.patch('/categories/:id', AdminController.updateCategory);
 router.delete('/categories/:id', AdminController.deleteCategory);
 

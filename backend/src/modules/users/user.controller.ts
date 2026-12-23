@@ -42,7 +42,8 @@ export class UserController {
   static async changePassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const userId = req.user!.userId;
-      const result = await UserService.changePassword(userId, req.body);
+      const currentSessionId = req.user?.sessionId;
+      const result = await UserService.changePassword(userId, req.body, currentSessionId);
       res.status(200).json(result);
     } catch (error) {
       next(error);

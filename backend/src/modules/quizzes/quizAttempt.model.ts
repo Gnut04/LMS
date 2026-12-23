@@ -20,7 +20,7 @@ import { Schema, model, Document, Types } from 'mongoose';
 // ─── TypeScript Interfaces ────────────────────────────────────────────────────
 
 export interface IAttemptAnswer {
-  questionId: Types.ObjectId;
+  questionId: Types.ObjectId | string;
   answer: string | string[] | number | boolean | null;
   isCorrect?: boolean;    // null for short_answer (manual grading)
   pointsEarned: number;
@@ -31,9 +31,11 @@ export interface IQuizAttempt extends Document {
   userId: Types.ObjectId;
   quizId: Types.ObjectId;
   courseId: Types.ObjectId;   // Denormalized
-  lessonId?: Types.ObjectId;
+  lessonId: Types.ObjectId;
   answers: IAttemptAnswer[];
   score: number;              // 0-100 percentage
+  correctCount: number;
+  totalQuestions: number;
   passed: boolean;
   startedAt: Date;
   completedAt?: Date;
@@ -46,7 +48,7 @@ export interface IQuizAttempt extends Document {
 
 const AttemptAnswerSchema = new Schema<IAttemptAnswer>(
   {
-    questionId: { type: Schema.Types.ObjectId, ref: 'Question', required: true },
+    questionId: { type: Schema.Types.Mixed, required: true },
     answer: { type: Schema.Types.Mixed, default: null },
     isCorrect: { type: Boolean, default: null },
     pointsEarned: { type: Number, default: 0 },
@@ -59,9 +61,11 @@ const QuizAttemptSchema = new Schema<IQuizAttempt>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
     courseId: { type: Schema.Types.ObjectId, ref: 'Course', required: true },
-    lessonId: { type: Schema.Types.ObjectId, ref: 'Lesson', default: null },
+    lessonId: { type: Schema.Types.ObjectId, ref: 'Lesson', required: true },
     answers: { type: [AttemptAnswerSchema], default: [] },
     score: { type: Number, default: 0, min: 0, max: 100 },
+    correctCount: { type: Number, default: 0, min: 0 },
+    totalQuestions: { type: Number, default: 0, min: 0 },
     passed: { type: Boolean, default: false },
     startedAt: { type: Date, default: Date.now },
     completedAt: { type: Date, default: null },
@@ -75,10 +79,11 @@ const QuizAttemptSchema = new Schema<IQuizAttempt>(
 
 // ─── Indexes ──────────────────────────────────────────────────────────────────
 
-QuizAttemptSchema.index({ userId: 1, quizId: 1 });              // User's attempts on quiz
-QuizAttemptSchema.index({ userId: 1, quizId: 1, attemptNumber: -1 }); // Latest attempt
-QuizAttemptSchema.index({ quizId: 1, score: -1 });              // Leaderboard
-QuizAttemptSchema.index({ courseId: 1, lessonId: 1 });          // Course/Lesson analytics
+QuizAttemptSchema.index({ userId: 1, quizId: 1 });                    // User's attempts on quiz
+QuizAttemptSchema.index({ userId: 1, quizId: 1, attemptNumber: -1 }); // Latest attempt by quiz
+QuizAttemptSchema.index({ userId: 1, lessonId: 1, attemptNumber: -1 }); // Latest attempt by lesson
+QuizAttemptSchema.index({ quizId: 1, score: -1 });                    // Leaderboard
+QuizAttemptSchema.index({ courseId: 1, lessonId: 1 });                // Course/Lesson analytics
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 

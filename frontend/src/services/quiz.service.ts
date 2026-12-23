@@ -23,6 +23,7 @@ export interface QuizData {
 }
 
 export interface QuizSubmitResult {
+  attemptNumber?: number;
   scorePercentage: number;
   passed: boolean;
   correctCount: number;
@@ -36,6 +37,26 @@ export interface QuizSubmitResult {
     isCorrect: boolean;
     explanation?: string;
   }>;
+}
+
+export interface QuizAttemptItem {
+  _id: string;
+  attemptNumber: number;
+  score: number;
+  passed: boolean;
+  correctCount: number;
+  totalQuestions: number;
+  completedAt?: string;
+  createdAt: string;
+}
+
+export interface QuizAttemptsResponse {
+  attempts: QuizAttemptItem[];
+  summary: {
+    totalAttempts: number;
+    bestScore: number;
+    hasPassed: boolean;
+  };
 }
 
 export const quizService = {
@@ -72,5 +93,13 @@ export const quizService = {
   ): Promise<QuizSubmitResult> {
     const res: any = await apiClient.post(`/quizzes/lesson/${lessonId}/submit`, { answers });
     return res?.data || res;
+  },
+
+  /**
+   * Học viên xem lịch sử các lượt làm bài kiểm tra của chính mình
+   */
+  async getMyAttempts(lessonId: string): Promise<QuizAttemptsResponse> {
+    const res: any = await apiClient.get(`/quizzes/lesson/${lessonId}/my-attempts`);
+    return res?.data || { attempts: [], summary: { totalAttempts: 0, bestScore: 0, hasPassed: false } };
   },
 };

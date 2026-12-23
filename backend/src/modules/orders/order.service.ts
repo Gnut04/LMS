@@ -34,8 +34,12 @@ export class OrderService {
       selectedMethod = 'free';
     }
 
-    // Kiểm tra học viên đã sở hữu khóa học chưa
-    const existingEnrollment = await Enrollment.findOne({ userId, courseId, status: 'active' });
+    // Kiểm tra học viên đã sở hữu khóa học chưa (bao gồm cả đã hoàn thành 100%)
+    const existingEnrollment = await Enrollment.findOne({
+      userId,
+      courseId,
+      status: { $in: ['active', 'completed'] },
+    });
     if (existingEnrollment) {
       return {
         alreadyEnrolled: true,
@@ -139,9 +143,9 @@ export class OrderService {
       if (order.status === 'completed') {
         return { success: true, message: 'Đơn hàng đã được hoàn tất trước đó' };
       }
-      if (order.status === 'cancelled') {
-        logger.warn(`[Payment IPN] Đơn hàng #${order.id} đã bị hủy trước đó`);
-        return { success: false, message: 'Order already cancelled' };
+      if (order.status === 'cancelled' || order.status === 'refunded') {
+        logger.warn(`[Payment IPN] Đơn hàng #${order.id} đã bị hủy hoặc hoàn tiền trước đó (${order.status})`);
+        return { success: false, message: 'Order already cancelled or refunded' };
       }
 
       // Kiểm tra currency nếu gateway có trả về
@@ -209,10 +213,10 @@ export class OrderService {
       throw Errors.notFound('Không tìm thấy thông tin đơn hàng.');
     }
 
-    // Chỉ gateway có chữ ký cryptographic trên Return URL (như VNPay) mới được phép cập nhật trạng thái đơn hàng
+    // Chỉ gateway có chữ ký cryptographic trên Return URL (như VNPay) mới được phép cập nhật trạng thái đơn hàng pending
     const supportsVerifiedReturn = gatewayName === 'vnpay';
 
-    if (supportsVerifiedReturn && returnResult.isSuccess && order.status !== 'completed') {
+    if (supportsVerifiedReturn && returnResult.isSuccess && order.status === 'pending') {
       const rawCurrency = query?.vnp_CurrCode || query?.currency;
       const currencyValid = !rawCurrency || String(rawCurrency).toUpperCase() === 'VND';
       const paidAmount = Number(returnResult.amount);
@@ -253,27 +257,29 @@ export class OrderService {
   }
 
   /**
-   * 4. Hoàn tất đơn hàng, kích hoạt Enrollment và ghi nhận doanh thu (Atomic Idempotency)
+   * 4. Hoàn tất đơn hàng, kích hoạt/tái kích hoạt Enrollment và ghi nhận doanh thu (Atomic Idempotency)
    */
   static async completeOrder(orderId: string, transactionId: string) {
-    // Atomic state transition: chỉ duy nhất 1 request chuyển được từ chưa completed -> completed
+    // Atomic state transition: chỉ cho phép chuyển từ pending/failed -> completed (chặn replay lên completed/cancelled/refunded)
     const order = await Order.findOneAndUpdate(
-      { _id: orderId, status: { $ne: 'completed' } },
+      { _id: orderId, status: { $in: ['pending', 'failed'] } },
       { $set: { status: 'completed', transactionId } },
       { new: true }
     );
 
     if (!order) {
       const existingOrder = await Order.findById(orderId);
-      if (!existingOrder) throw new Error('Order not found');
-      return existingOrder; // Đã được xử lý bởi request đồng thời khác -> trả về idempotent
+      if (!existingOrder) throw Errors.notFound('Đơn hàng');
+      return existingOrder; // Đã completed, cancelled hoặc refunded -> trả về idempotent, không kích hoạt lại
     }
 
-    // Sinh Enrollment nếu chưa có
+    // Sinh mới hoặc tái kích hoạt Enrollment nếu trước đó đã bị cancelled/expired (ví dụ mua lại sau hoàn tiền)
     const existingEnrollment = await Enrollment.findOne({
       userId: order.userId,
       courseId: order.courseId,
     });
+
+    let activatedEnrollment = false;
 
     if (!existingEnrollment) {
       try {
@@ -284,13 +290,37 @@ export class OrderService {
           status: 'active',
           paymentId: transactionId,
         });
+        activatedEnrollment = true;
       } catch (err: any) {
         if (err?.code === 11000) {
           return order;
         }
         throw err;
       }
+    } else if (existingEnrollment.status === 'cancelled' || existingEnrollment.status === 'expired') {
+      const reactivated = await Enrollment.findOneAndUpdate(
+        {
+          _id: existingEnrollment._id,
+          status: { $in: ['cancelled', 'expired'] },
+        },
+        {
+          $set: {
+            status: 'active',
+            price: order.amount,
+            paymentId: transactionId,
+            enrolledAt: new Date(),
+            completedAt: null,
+            expiresAt: null,
+          },
+        },
+        { new: true }
+      );
+      if (reactivated) {
+        activatedEnrollment = true;
+      }
+    }
 
+    if (activatedEnrollment) {
       // Tăng số lượng học viên
       const course = await Course.findByIdAndUpdate(
         order.courseId,
@@ -326,9 +356,41 @@ export class OrderService {
   }
 
   /**
+   * Lazy expiration: Tự động hủy các đơn hàng pending quá hạn (mặc định 60 phút)
+   * Không dùng setInterval ngầm để tránh open handles và rò rỉ tài nguyên.
+   */
+  static async expireStalePendingOrders(
+    filter?: { userId?: string; orderId?: string },
+    ttlMinutes: number = 60
+  ): Promise<number> {
+    const cutoffDate = new Date(Date.now() - ttlMinutes * 60 * 1000);
+    const query: Record<string, any> = {
+      status: 'pending',
+      createdAt: { $lt: cutoffDate },
+    };
+
+    if (filter?.userId) {
+      query.userId = filter.userId;
+    }
+
+    if (filter?.orderId) {
+      if (!mongoose.Types.ObjectId.isValid(filter.orderId)) {
+        return 0;
+      }
+      query._id = filter.orderId;
+    }
+
+    const result = await Order.updateMany(query, {
+      $set: { status: 'cancelled' },
+    });
+    return result.modifiedCount || 0;
+  }
+
+  /**
    * 5. Lịch sử đơn hàng của người dùng
    */
   static async getUserOrders(userId: string) {
+    await this.expireStalePendingOrders({ userId });
     return Order.find({ userId })
       .populate('courseId', 'title slug thumbnail price isFree')
       .sort({ createdAt: -1 });
@@ -338,6 +400,12 @@ export class OrderService {
    * 6. Lấy chi tiết thông tin chuyển khoản VietQR cho đơn hàng
    */
   static async getVietqrPaymentDetails(orderId: string, userId: string) {
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      throw Errors.notFound('Không tìm thấy thông tin đơn hàng.');
+    }
+
+    await this.expireStalePendingOrders({ orderId, userId });
+
     const order = await Order.findOne({ _id: orderId, userId }).populate('courseId');
     if (!order) {
       throw Errors.notFound('Không tìm thấy thông tin đơn hàng.');
@@ -357,6 +425,12 @@ export class OrderService {
    * 7. Học viên xác nhận đã chuyển khoản thành công
    */
   static async confirmVietqrPayment(orderId: string, userId: string) {
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      throw Errors.notFound('Không tìm thấy đơn hàng để xác nhận.');
+    }
+
+    await this.expireStalePendingOrders({ orderId, userId });
+
     const order = await Order.findOne({ _id: orderId, userId }).populate('courseId');
     if (!order) {
       throw Errors.notFound('Không tìm thấy đơn hàng để xác nhận.');
@@ -370,6 +444,12 @@ export class OrderService {
         course: order.courseId,
         message: 'Đơn hàng đã được xác nhận thanh toán trước đó!',
       };
+    }
+
+    if (order.status !== 'pending') {
+      throw Errors.conflict(
+        'Đơn hàng đã hết hạn thanh toán hoặc đã bị hủy. Vui lòng tạo đơn hàng mới.'
+      );
     }
 
     const isNonProd = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
@@ -400,6 +480,12 @@ export class OrderService {
    * 8. Kiểm tra trạng thái đơn hàng thời gian thực (Real-time polling)
    */
   static async checkOrderStatus(orderId: string, userId: string) {
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      throw Errors.notFound('Không tìm thấy đơn hàng.');
+    }
+
+    await this.expireStalePendingOrders({ orderId, userId });
+
     const order = await Order.findOne({ _id: orderId, userId }).populate('courseId');
     if (!order) {
       throw Errors.notFound('Không tìm thấy đơn hàng.');

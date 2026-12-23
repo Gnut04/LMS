@@ -56,6 +56,27 @@ export interface ConfirmVietqrResponse {
   };
 }
 
+export interface StudentOrderItem {
+  _id: string;
+  orderCode?: string;
+  transactionId?: string;
+  amount: number;
+  status: 'pending' | 'completed' | 'cancelled' | 'failed' | 'refunded';
+  paymentMethod: string;
+  refundReason?: string | null;
+  refundedAt?: string | null;
+  courseId?: {
+    _id: string;
+    title: string;
+    slug: string;
+    thumbnail?: string;
+    price?: number;
+    isFree?: boolean;
+  } | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface VerifyReturnResponse {
   success: boolean;
   message: string;
@@ -146,7 +167,7 @@ export const orderService = {
    * Lịch sử đơn hàng của học viên
    */
   getMyOrders: async () => {
-    return apiClient.get<any, { success: boolean; data: any[] }>('/orders/my-orders');
+    return apiClient.get<any, { success: boolean; data: StudentOrderItem[] }>('/orders/my-orders');
   },
 
   /**

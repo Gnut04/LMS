@@ -9,6 +9,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { payoutService, type PayoutItem } from '@/services/payout.service';
 import { parseErrorMessage } from '@/services/api';
 import { toast } from '@/store/toast.store';
+import { exportToCsv } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -20,7 +21,8 @@ import {
   X, 
   AlertCircle,
   FileCheck,
-  Ban
+  Ban,
+  Download
 } from 'lucide-react';
 
 export function AdminPayouts() {
@@ -62,7 +64,7 @@ export function AdminPayouts() {
   const handleOpenActionModal = (payout: PayoutItem, type: 'completed' | 'rejected') => {
     setSelectedPayout(payout);
     setActionType(type);
-    setAdminNote(type === 'completed' ? 'Chuyển khoản thành công qua Internet Banking' : '');
+    setAdminNote('');
     setErrorMsg('');
   };
 
@@ -70,15 +72,20 @@ export function AdminPayouts() {
     e.preventDefault();
     if (!selectedPayout) return;
 
-    if (actionType === 'rejected' && !adminNote.trim()) {
-      setErrorMsg('Vui lòng nhập lý do từ chối yêu cầu rút tiền.');
+    const trimmedNote = adminNote.trim();
+    if (trimmedNote.length < 3) {
+      setErrorMsg(
+        actionType === 'completed'
+          ? 'Vui lòng nhập mã giao dịch / chứng từ chuyển khoản đối soát (tối thiểu 3 ký tự).'
+          : 'Vui lòng nhập lý do từ chối yêu cầu rút tiền (tối thiểu 3 ký tự).'
+      );
       return;
     }
 
     processPayoutMutation.mutate({
       id: selectedPayout._id,
       status: actionType,
-      adminNote: adminNote.trim() || undefined,
+      adminNote: trimmedNote,
     });
   };
 
@@ -100,6 +107,41 @@ export function AdminPayouts() {
 
   const pendingCount = payouts.filter((p) => p.status === 'pending').length;
 
+  const handleExportCsv = () => {
+    if (filteredPayouts.length === 0) {
+      toast.warning('Không có dữ liệu rút tiền để xuất CSV.');
+      return;
+    }
+    const headers = [
+      'Mã yêu cầu',
+      'Giảng viên',
+      'Email',
+      'Số tiền (VND)',
+      'Ngân hàng',
+      'Số tài khoản',
+      'Chủ tài khoản',
+      'Trạng thái',
+      'Ghi chú đối soát',
+      'Ngày tạo',
+    ];
+    const rows = filteredPayouts.map((p) => [
+      p._id,
+      `${p.instructorId?.profile?.firstName || ''} ${p.instructorId?.profile?.lastName || ''}`.trim() ||
+        p.instructorId?.email ||
+        '',
+      p.instructorId?.email || '',
+      p.amount,
+      p.bankInfo?.bankName || '',
+      p.bankInfo?.accountNumber || '',
+      p.bankInfo?.accountHolderName || '',
+      p.status,
+      p.adminNote || '',
+      new Date(p.createdAt).toLocaleString('vi-VN'),
+    ]);
+    exportToCsv(`chi-tra-giang-vien-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    toast.success('Đã xuất báo cáo chi trả giảng viên CSV.');
+  };
+
   return (
     <div className="space-y-6 max-w-6xl">
       {/* ── Title Header đồng bộ với Admin Layout ─────────────────────── */}
@@ -113,6 +155,15 @@ export function AdminPayouts() {
             Xem xét và phê duyệt các yêu cầu rút tiền từ doanh số bán khóa học của giảng viên.
           </p>
         </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleExportCsv}
+          className="h-9 text-xs font-semibold rounded-xl border-slate-200 text-slate-700 hover:bg-slate-100 self-start sm:self-auto"
+        >
+          <Download className="w-3.5 h-3.5 mr-1.5" /> Xuất CSV
+        </Button>
       </div>
         {/* Filter & Search Bar */}
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">

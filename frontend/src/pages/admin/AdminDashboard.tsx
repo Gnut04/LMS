@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminService } from '@/services/admin.service';
+import { exportToCsv } from '@/lib/csv';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -9,12 +11,20 @@ import {
   BookOpen, 
   CheckCircle2, 
   Calendar,
-  ArrowRight
+  ArrowRight,
+  Download
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function AdminDashboard() {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = formatLocalDate(new Date());
   const [selectedDate, setSelectedDate] = useState<string>(''); // Rỗng = Tất cả
 
   const { data, isLoading } = useQuery({
@@ -47,11 +57,22 @@ export function AdminDashboard() {
   const handleSelectYesterday = () => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    setSelectedDate(d.toISOString().split('T')[0]);
+    setSelectedDate(formatLocalDate(d));
   };
 
   const handleSelectAll = () => {
     setSelectedDate('');
+  };
+
+  const handleExportDailyCsv = () => {
+    if (!dailyBreakdown || dailyBreakdown.length === 0) {
+      toast.warning('Chưa có dữ liệu doanh thu theo ngày để xuất CSV.');
+      return;
+    }
+    const headers = ['Ngày', 'Số đơn hoàn thành', 'Doanh thu (VND)'];
+    const rows = dailyBreakdown.map((item: any) => [item.date, item.count, item.revenue]);
+    exportToCsv(`doanh-thu-ngay-lms-${todayStr}.csv`, headers, rows);
+    toast.success('Đã xuất báo cáo doanh thu theo ngày CSV.');
   };
 
   if (isLoading) {
@@ -100,6 +121,14 @@ export function AdminDashboard() {
           >
             Hôm qua
           </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleExportDailyCsv}
+            className="h-8 text-xs rounded-xl border-slate-200 text-slate-700 hover:bg-slate-100"
+          >
+            <Download className="w-3.5 h-3.5 mr-1.5" /> Xuất CSV
+          </Button>
         </div>
       </div>
 
@@ -134,7 +163,7 @@ export function AdminDashboard() {
         {/* Giảng viên */}
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-2">
-            <span>Danh mục hoạt động</span>
+            <span className="font-semibold">Giảng viên</span>
             <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
               <BookOpen className="w-4 h-4" />
             </div>

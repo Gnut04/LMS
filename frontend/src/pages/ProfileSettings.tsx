@@ -9,7 +9,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { userService, type UpdateProfilePayload, type ChangePasswordPayload } from '@/services/user.service';
-import { authService } from '@/services/auth.service';
+import { authService, type ActiveSession } from '@/services/auth.service';
 import { parseErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
@@ -29,8 +29,35 @@ import {
   BookOpen, 
   GraduationCap, 
   ArrowRight,
-  LogOut
+  LogOut,
+  Monitor,
+  Smartphone
 } from 'lucide-react';
+
+function parseUserAgentLabel(ua: string): { device: string; isMobile: boolean } {
+  const raw = (ua || '').trim();
+  if (!raw) return { device: 'Thiết bị không xác định', isMobile: false };
+
+  let browser = 'Trình duyệt khác';
+  if (/Edg\//i.test(raw)) browser = 'Microsoft Edge';
+  else if (/Chrome\//i.test(raw) && !/Chromium/i.test(raw)) browser = 'Google Chrome';
+  else if (/Firefox\//i.test(raw)) browser = 'Mozilla Firefox';
+  else if (/Safari\//i.test(raw) && !/Chrome\//i.test(raw)) browser = 'Safari';
+
+  let os = 'Hệ điều hành khác';
+  let isMobile = false;
+  if (/Windows/i.test(raw)) os = 'Windows';
+  else if (/Android/i.test(raw)) {
+    os = 'Android';
+    isMobile = true;
+  } else if (/iPhone|iPad|iPod/i.test(raw)) {
+    os = 'iOS';
+    isMobile = true;
+  } else if (/Mac OS X|Macintosh/i.test(raw)) os = 'macOS';
+  else if (/Linux/i.test(raw)) os = 'Linux';
+
+  return { device: `${browser} trên ${os}`, isMobile };
+}
 
 export function ProfileSettings() {
   const navigate = useNavigate();
@@ -80,6 +107,32 @@ export function ProfileSettings() {
     queryKey: ['user-profile'],
     queryFn: () => userService.getMyProfile(),
     enabled: isAuthenticated && !!accessToken,
+  });
+
+  // Fetch Active Sessions (tab Bảo mật)
+  const { data: sessionsData, isLoading: isLoadingSessions } = useQuery({
+    queryKey: ['auth-sessions'],
+    queryFn: () => authService.getSessions(),
+    enabled: isAuthenticated && !!accessToken && activeTab === 'security',
+  });
+
+  const activeSessions: ActiveSession[] = sessionsData?.data || [];
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+
+  const revokeSessionMutation = useMutation({
+    mutationFn: (sessionId: string) => {
+      setRevokingSessionId(sessionId);
+      return authService.revokeSession(sessionId);
+    },
+    onSuccess: (res) => {
+      setRevokingSessionId(null);
+      toast.success(res.message || 'Đã đăng xuất khỏi thiết bị thành công.');
+      queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
+    },
+    onError: (err: any) => {
+      setRevokingSessionId(null);
+      toast.error(parseErrorMessage(err) || 'Không thể thu hồi phiên đăng nhập.');
+    },
   });
 
   // Mutation Đăng xuất khỏi tất cả thiết bị (chỉ thông báo thành công khi Backend xác nhận)
@@ -143,7 +196,7 @@ export function ProfileSettings() {
       setTimeout(() => setProfileSuccessMsg(''), 4000);
     },
     onError: (err: any) => {
-      setProfileErrorMsg(err?.response?.data?.error || err.message || 'Không thể cập nhật hồ sơ');
+      setProfileErrorMsg(parseErrorMessage(err) || 'Không thể cập nhật hồ sơ');
       setProfileSuccessMsg('');
     },
   });
@@ -180,10 +233,11 @@ export function ProfileSettings() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
       setTimeout(() => setPasswordSuccessMsg(''), 5000);
     },
     onError: (err: any) => {
-      setPasswordErrorMsg(err?.response?.data?.error || err.message || 'Không thể đổi mật khẩu');
+      setPasswordErrorMsg(parseErrorMessage(err) || 'Không thể đổi mật khẩu');
       setPasswordSuccessMsg('');
     },
   });
@@ -254,8 +308,8 @@ export function ProfileSettings() {
       return;
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      setPasswordErrorMsg('Mật khẩu mới phải có ít nhất 6 ký tự.');
+    if (!newPassword || newPassword.trim().length < 8) {
+      setPasswordErrorMsg('Mật khẩu mới phải có ít nhất 8 ký tự.');
       return;
     }
 
@@ -650,7 +704,7 @@ export function ProfileSettings() {
                     <div className="relative">
                       <Input
                         type={showNewPass ? 'text' : 'password'}
-                        placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)"
+                        placeholder="Nhập mật khẩu mới (tối thiểu 8 ký tự)"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         className="rounded-xl h-10 text-xs sm:text-sm pr-10"
@@ -726,12 +780,12 @@ export function ProfileSettings() {
                 </form>
 
                 {/* Quản lý phiên đăng nhập đa thiết bị */}
-                <div className="mt-8 pt-6 border-t border-slate-200">
+                <div className="mt-8 pt-6 border-t border-slate-200 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
-                      <h4 className="text-sm font-bold text-slate-900">Phiên đăng nhập trên các thiết bị</h4>
+                      <h4 className="text-sm font-bold text-slate-900">Thiết bị đang đăng nhập</h4>
                       <p className="text-xs text-slate-500 mt-1">
-                        Hệ thống giới hạn tối đa 3 thiết bị hoạt động đồng thời. Bạn có thể thu hồi toàn bộ phiên đăng nhập hiện có trên mọi thiết bị ngay lập tức.
+                        Hệ thống giới hạn tối đa 3 thiết bị hoạt động đồng thời. Bạn có thể đăng xuất từng thiết bị riêng lẻ hoặc thu hồi toàn bộ phiên ngay lập tức.
                       </p>
                     </div>
                     <Button
@@ -745,6 +799,85 @@ export function ProfileSettings() {
                       {logoutAllMutation.isPending ? 'Đang xử lý...' : 'Đăng xuất khỏi tất cả thiết bị'}
                     </Button>
                   </div>
+
+                  {isLoadingSessions ? (
+                    <div className="py-6 text-center text-xs text-slate-400">
+                      Đang tải danh sách thiết bị đang đăng nhập...
+                    </div>
+                  ) : activeSessions.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400 bg-slate-50 rounded-2xl border border-slate-100">
+                      Không tìm thấy phiên đăng nhập nào đang hoạt động.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {activeSessions.map((session) => {
+                        const { device, isMobile } = parseUserAgentLabel(session.userAgent);
+                        const isRevoking = revokingSessionId === session.sessionId;
+                        return (
+                          <div
+                            key={session.sessionId}
+                            className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              session.isCurrent
+                                ? 'bg-blue-50/50 border-blue-200'
+                                : 'bg-slate-50/70 border-slate-200/80'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                  session.isCurrent
+                                    ? 'bg-blue-100 text-blue-600'
+                                    : 'bg-slate-200/70 text-slate-600'
+                                }`}
+                              >
+                                {isMobile ? (
+                                  <Smartphone className="w-4 h-4" />
+                                ) : (
+                                  <Monitor className="w-4 h-4" />
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-slate-900">{device}</span>
+                                  {session.isCurrent && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                      Thiết bị hiện tại
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                                  {session.ip && <span className="font-mono">IP: {session.ip}</span>}
+                                  <span>
+                                    Đăng nhập: {new Date(session.createdAt).toLocaleString('vi-VN')}
+                                  </span>
+                                  {session.lastRotatedAt && (
+                                    <span>
+                                      Hoạt động gần nhất:{' '}
+                                      {new Date(session.lastRotatedAt).toLocaleString('vi-VN')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {!session.isCurrent && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={isRevoking}
+                                onClick={() => revokeSessionMutation.mutate(session.sessionId)}
+                                className="h-8 px-3 rounded-xl text-xs font-semibold border-slate-200 text-slate-700 hover:text-red-600 hover:border-red-200 hover:bg-red-50 shrink-0"
+                              >
+                                <LogOut className="w-3.5 h-3.5 mr-1.5" />
+                                {isRevoking ? 'Đang đăng xuất...' : 'Đăng xuất thiết bị này'}
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

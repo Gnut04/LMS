@@ -347,7 +347,7 @@ export function Explore() {
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <Input
                 type="text"
-                placeholder="Tìm khóa học hoặc giảng viên (gõ không dấu)..."
+                placeholder="Tìm khóa học hoặc giảng viên..."
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 className="pl-10 pr-9 bg-slate-800/90 border-slate-700 text-white placeholder:text-slate-400 rounded-xl h-11 text-sm focus-visible:ring-blue-500"

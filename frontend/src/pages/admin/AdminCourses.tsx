@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type AdminCourseItem } from '@/services/admin.service';
 import { courseService, type Category } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -24,16 +26,27 @@ import { Link } from 'react-router-dom';
 export function AdminCourses() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [page, setPage] = useState(1);
 
-  // State cho Modal từ chối
+  // State cho Modal duyệt, từ chối và gỡ xuất bản
+  const [approvingCourse, setApprovingCourse] = useState<AdminCourseItem | null>(null);
   const [rejectingCourse, setRejectingCourse] = useState<AdminCourseItem | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
+  const [unpublishingCourse, setUnpublishingCourse] = useState<AdminCourseItem | null>(null);
+  const [unpublishReason, setUnpublishReason] = useState('');
 
   // State cho Modal xem trước
   const [previewingCourse, setPreviewingCourse] = useState<AdminCourseItem | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // Fetch danh mục
   const { data: categoriesData } = useQuery({
@@ -42,18 +55,19 @@ export function AdminCourses() {
   });
   const categories: Category[] = (categoriesData as any)?.data || [];
 
-  // Fetch danh sách khóa học
+  // Fetch danh sách khóa học (chu kỳ 30s tránh chạm ngưỡng Rate Limit 429)
   const { data, isLoading, refetch: refetchAdminCourses } = useQuery({
-    queryKey: ['admin-courses', searchQuery, selectedStatus, selectedCategory, page],
+    queryKey: ['admin-courses', debouncedSearch, selectedStatus, selectedCategory, page],
     queryFn: () =>
       adminService.getCourses({
-        q: searchQuery,
+        q: debouncedSearch || undefined,
         status: selectedStatus,
         categoryId: selectedCategory,
         page,
         limit: 15,
       }),
-    refetchInterval: 3000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   const responseData = (data as any)?.data;
@@ -74,7 +88,8 @@ export function AdminCourses() {
   const approveMutation = useMutation({
     mutationFn: (courseId: string) => adminService.approveCourse(courseId),
     onSuccess: async (res) => {
-      alert(res.message || 'Phê duyệt khóa học thành công!');
+      setApprovingCourse(null);
+      toast.success(res.message || 'Phê duyệt khóa học thành công!');
       await refetchAdminCourses();
       queryClient.invalidateQueries({ queryKey: ['admin-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
@@ -84,7 +99,8 @@ export function AdminCourses() {
       queryClient.invalidateQueries({ queryKey: ['course'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể phê duyệt'}`);
+      setApprovingCourse(null);
+      toast.error(parseErrorMessage(err) || 'Không thể phê duyệt khóa học');
     },
   });
 
@@ -93,7 +109,7 @@ export function AdminCourses() {
     mutationFn: ({ courseId, reason }: { courseId: string; reason: string }) =>
       adminService.rejectCourse(courseId, reason),
     onSuccess: async (res) => {
-      alert(res.message || 'Đã gửi phản hồi từ chối khóa học');
+      toast.success(res.message || 'Đã gửi phản hồi từ chối khóa học');
       await refetchAdminCourses();
       queryClient.invalidateQueries({ queryKey: ['admin-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
@@ -103,15 +119,18 @@ export function AdminCourses() {
       setRejectionReason('');
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể từ chối'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể từ chối khóa học');
     },
   });
 
   // Mutation Gỡ xuất bản
   const unpublishMutation = useMutation({
-    mutationFn: (courseId: string) => adminService.unpublishCourse(courseId),
+    mutationFn: ({ courseId, reason }: { courseId: string; reason?: string }) =>
+      adminService.unpublishCourse(courseId, reason),
     onSuccess: async (res) => {
-      alert(res.message || 'Đã gỡ khóa học về bản nháp');
+      setUnpublishingCourse(null);
+      setUnpublishReason('');
+      toast.success(res.message || 'Đã gỡ khóa học về bản nháp');
       await refetchAdminCourses();
       queryClient.invalidateQueries({ queryKey: ['admin-courses'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
@@ -120,14 +139,12 @@ export function AdminCourses() {
       queryClient.invalidateQueries({ queryKey: ['course-edit'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể gỡ khóa học'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể gỡ khóa học');
     },
   });
 
   const handleApprove = (course: AdminCourseItem) => {
-    if (window.confirm(`Bạn có chắc chắn muốn phê duyệt và xuất bản khóa học "${course.title}"?`)) {
-      approveMutation.mutate(course._id);
-    }
+    setApprovingCourse(course);
   };
 
   const handleOpenReject = (course: AdminCourseItem) => {
@@ -138,13 +155,12 @@ export function AdminCourses() {
   const handleConfirmReject = (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectionReason.trim() || !rejectingCourse) return;
-    rejectMutation.mutate({ courseId: rejectingCourse._id, reason: rejectionReason });
+    rejectMutation.mutate({ courseId: rejectingCourse._id, reason: rejectionReason.trim() });
   };
 
   const handleUnpublish = (course: AdminCourseItem) => {
-    if (window.confirm(`Bạn có chắc muốn gỡ khóa học "${course.title}" về trạng thái Bản nháp?`)) {
-      unpublishMutation.mutate(course._id);
-    }
+    setUnpublishingCourse(course);
+    setUnpublishReason('');
   };
 
   const statusTabs = [
@@ -648,6 +664,94 @@ export function AdminCourses() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ── Modal Xác nhận Phê duyệt Khóa học ───────────────────────── */}
+      {approvingCourse && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Xác nhận phê duyệt khóa học</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Bạn có chắc chắn muốn phê duyệt và xuất bản công khai khóa học{' '}
+              <strong>&ldquo;{approvingCourse.title}&rdquo;</strong>?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setApprovingCourse(null)}
+                className="text-xs rounded-xl"
+              >
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={approveMutation.isPending}
+                onClick={() => approveMutation.mutate(approvingCourse._id)}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl px-4"
+              >
+                {approveMutation.isPending ? 'Đang duyệt...' : 'Xác nhận xuất bản'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal Gỡ Xuất Bản Khóa học (kèm lý do tùy chọn) ─────────── */}
+      {unpublishingCourse && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 backdrop-blur-xs">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              unpublishMutation.mutate({
+                courseId: unpublishingCourse._id,
+                reason: unpublishReason.trim() || undefined,
+              });
+            }}
+            className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-xl space-y-4"
+          >
+            <h3 className="text-sm font-bold text-slate-900">Gỡ khóa học về trạng thái Bản nháp</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Khóa học <strong>&ldquo;{unpublishingCourse.title}&rdquo;</strong> sẽ bị ẩn khỏi trang Khám phá (học viên đã mua vẫn tiếp tục học bình thường).
+            </p>
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Lý do gỡ xuất bản (gửi thông báo tới Giảng viên - tùy chọn)
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Ví dụ: Cần cập nhật lại nội dung hoặc vi phạm bản quyền video..."
+                value={unpublishReason}
+                onChange={(e) => setUnpublishReason(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-800 focus:ring-1 focus:ring-amber-500 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setUnpublishingCourse(null);
+                  setUnpublishReason('');
+                }}
+                className="text-xs rounded-xl"
+              >
+                Hủy
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={unpublishMutation.isPending}
+                className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl px-4"
+              >
+                {unpublishMutation.isPending ? 'Đang xử lý...' : 'Xác nhận gỡ nháp'}
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

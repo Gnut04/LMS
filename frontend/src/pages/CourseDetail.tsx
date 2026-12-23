@@ -8,11 +8,13 @@ import { sectionService } from '@/services/section.service';
 import { enrollmentService } from '@/services/enrollment.service';
 import { orderService } from '@/services/order.service';
 import { reviewService } from '@/services/review.service';
+import { adminService } from '@/services/admin.service';
+import { parseErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion';
-import { BookOpen, Clock, PlayCircle, Lock, Unlock, FileText, CheckCircle2, Trophy, Star, MessageSquare, Send, ShieldCheck, HelpCircle } from 'lucide-react';
+import { BookOpen, Clock, PlayCircle, Lock, Unlock, FileText, CheckCircle2, Trophy, Star, MessageSquare, Send, ShieldCheck, HelpCircle, Trash2 } from 'lucide-react';
 
 export function CourseDetail() {
   const { slug } = useParams<{ slug: string }>();
@@ -93,6 +95,22 @@ export function CourseDetail() {
   const [hoverRating, setHoverRating] = useState(0);
   const [commentInput, setCommentInput] = useState('');
   const [hasInitializedReview, setHasInitializedReview] = useState(false);
+  const [deletingReview, setDeletingReview] = useState<any | null>(null);
+
+  const isAdminUser = user?.role === 'admin' || (user?.role as string) === 'super_admin';
+
+  const adminDeleteReviewMutation = useMutation({
+    mutationFn: (reviewId: string) => adminService.deleteReview(reviewId),
+    onSuccess: () => {
+      setDeletingReview(null);
+      toast.success('Đã xóa đánh giá vi phạm thành công');
+      queryClient.invalidateQueries({ queryKey: ['course-reviews', course?._id] });
+      queryClient.invalidateQueries({ queryKey: ['course', slug] });
+    },
+    onError: (err: any) => {
+      toast.error(parseErrorMessage(err) || 'Không thể xóa đánh giá');
+    },
+  });
 
   if (myReview && !hasInitializedReview) {
     setRatingInput(myReview.rating || 5);
@@ -591,6 +609,18 @@ export function CourseDetail() {
                               </div>
                             </div>
                           </div>
+
+                          {isAdminUser && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setDeletingReview(review)}
+                              className="h-7 px-2 text-xs text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg shrink-0"
+                              title="Xóa đánh giá vi phạm"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 mr-1" /> Xóa đánh giá
+                            </Button>
+                          )}
                         </div>
 
                         {review.comment && (
@@ -622,6 +652,38 @@ export function CourseDetail() {
             </div>
           </div>
         </div>
+
+        {/* Modal Admin xác nhận xóa đánh giá */}
+        {deletingReview && (
+          <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 backdrop-blur-xs">
+            <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-xl space-y-4">
+              <h3 className="text-sm font-bold text-slate-900">Xác nhận xóa đánh giá</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Bạn có chắc chắn muốn xóa đánh giá ({deletingReview.rating} sao) này? Điểm trung bình và tổng số đánh giá của khóa học sẽ được cập nhật lại ngay lập tức.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setDeletingReview(null)}
+                  className="text-xs rounded-xl"
+                >
+                  Hủy
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={adminDeleteReviewMutation.isPending}
+                  onClick={() => adminDeleteReviewMutation.mutate(deletingReview._id)}
+                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-xl px-4"
+                >
+                  {adminDeleteReviewMutation.isPending ? 'Đang xóa...' : 'Xác nhận xóa'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Sidebar Card */}
         <div className="lg:col-span-1">

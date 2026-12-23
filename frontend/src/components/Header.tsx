@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Search, BookOpen, GraduationCap, ArrowRight, X } from "lucide-react";
+import { Search, BookOpen, GraduationCap, ArrowRight, X, Receipt } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "./ui/button";
@@ -143,7 +143,7 @@ export function Header() {
           <form onSubmit={handleSearchSubmit} className="relative">
             <Input 
               type="text" 
-              placeholder="Tìm kiếm khóa học hoặc giảng viên (gõ không dấu)..." 
+              placeholder="Tìm kiếm khóa học hoặc giảng viên..." 
               value={headerSearch}
               onFocus={() => setIsDropdownOpen(true)}
               onChange={(e) => {
@@ -277,6 +277,14 @@ export function Header() {
 
         {isAuthenticated ? (
           <div className="flex items-center gap-3">
+            <Link
+              to="/my-orders"
+              className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 transition-colors"
+              title="Đơn hàng của tôi"
+              aria-label="Đơn hàng của tôi"
+            >
+              <Receipt className="w-4 h-4" />
+            </Link>
             <NotificationBell />
             
             <div className="flex items-center gap-3 border-l pl-3">

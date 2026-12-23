@@ -86,4 +86,22 @@ export class QuizController {
       next(error);
     }
   }
+
+  /**
+   * Học viên xem lịch sử các lượt làm bài kiểm tra của chính mình
+   * GET /api/v1/quizzes/lesson/:lessonId/my-attempts
+   */
+  static async getMyAttempts(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const lessonId = String(req.params.lessonId || '');
+      const userId = String((req as any).user.userId);
+      const data = await QuizService.getMyQuizAttempts(userId, lessonId);
+      res.status(200).json({
+        success: true,
+        data,
+      });
+    } catch (error: any) {
+      next(error);
+    }
+  }
 }

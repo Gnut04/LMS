@@ -49,6 +49,16 @@ export interface BasicActionResponse {
   message: string;
 }
 
+export interface ActiveSession {
+  sessionId: string;
+  userAgent: string;
+  ip: string;
+  createdAt: string;
+  lastRotatedAt?: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 export const authService = {
   login: async (credentials: LoginCredentials): Promise<LoginResponse> => {
     return apiClient.post('/auth/login', credentials);
@@ -84,5 +94,13 @@ export const authService = {
 
   getMe: async (): Promise<LoginResponse> => {
     return apiClient.get('/auth/me');
+  },
+
+  getSessions: async (): Promise<{ success: boolean; data: ActiveSession[] }> => {
+    return apiClient.get('/auth/sessions');
+  },
+
+  revokeSession: async (sessionId: string): Promise<BasicActionResponse & { sessionId?: string }> => {
+    return apiClient.delete(`/auth/sessions/${sessionId}`);
   },
 };

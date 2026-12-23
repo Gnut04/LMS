@@ -4,6 +4,7 @@
 
 import { Request, Response, NextFunction } from 'express';
 import { PayoutService } from './payout.service';
+import { AuditLogService, AUDIT_ACTIONS } from '../system/auditLog.service';
 
 export class PayoutController {
   /**
@@ -98,6 +99,22 @@ export class PayoutController {
       const adminId = req.user!.userId;
       const { id } = req.params;
       const payout = await PayoutService.adminProcessPayout(id as string, adminId, req.body);
+
+      await AuditLogService.record({
+        userId: adminId,
+        action: AUDIT_ACTIONS.PAYOUT_PROCESS,
+        resource: 'payout',
+        resourceId: String(id),
+        changes: {
+          status: { before: 'pending', after: payout.status },
+          amount: { before: payout.amount, after: payout.amount },
+          adminNote: { before: null, after: req.body?.adminNote || null },
+        },
+        ip: req.ip || null,
+        userAgent: req.get('user-agent') || null,
+        status: 'success',
+      });
+
       res.status(200).json({
         success: true,
         message:

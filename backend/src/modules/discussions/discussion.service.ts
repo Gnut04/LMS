@@ -3,6 +3,7 @@ import { Course } from '../courses/course.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { NotificationService } from '../notifications/notification.service';
+import { AuditLogService, AUDIT_ACTIONS } from '../system/auditLog.service';
 import { Errors } from '../../common/errors/AppError';
 
 export class DiscussionService {
@@ -127,9 +128,18 @@ export class DiscussionService {
   /**
    * Xóa câu hỏi / câu trả lời
    */
-  static async deleteDiscussion(userId: string, userRole: string, discussionId: string) {
+  static async deleteDiscussion(
+    userId: string,
+    userRole: string,
+    discussionId: string,
+    auditMeta?: { ip?: string | null; userAgent?: string | null }
+  ) {
+    if (!discussionId || !/^[0-9a-fA-F]{24}$/.test(discussionId)) {
+      throw Errors.badRequest('Mã thảo luận không hợp lệ');
+    }
+
     const discussion = await Discussion.findById(discussionId);
-    if (!discussion) throw new Error('Thảo luận không tồn tại');
+    if (!discussion) throw Errors.notFound('Thảo luận');
 
     const isAdmin = userRole === 'admin' || userRole === 'super_admin';
     const isAuthor = discussion.userId.toString() === userId;
@@ -143,13 +153,34 @@ export class DiscussionService {
     }
 
     if (!isAuthor && !isAdmin && !isCourseInstructor) {
-      throw new Error('Bạn không có quyền xóa thảo luận này');
+      throw Errors.forbidden('Bạn không có quyền xóa thảo luận này');
     }
 
     // Xóa thảo luận và các phản hồi con (nếu có)
     await Discussion.deleteMany({
       $or: [{ _id: discussionId }, { parentId: discussionId }],
     });
+
+    if (isAdmin) {
+      await AuditLogService.record({
+        userId,
+        action: AUDIT_ACTIONS.DISCUSSION_DELETE,
+        resource: 'discussion',
+        resourceId: discussion._id.toString(),
+        changes: {
+          before: {
+            courseId: discussion.courseId.toString(),
+            lessonId: discussion.lessonId.toString(),
+            authorId: discussion.userId.toString(),
+            content: discussion.content,
+          },
+          after: null,
+        },
+        ip: auditMeta?.ip,
+        userAgent: auditMeta?.userAgent,
+        status: 'success',
+      });
+    }
 
     return { success: true, message: 'Đã xóa thảo luận thành công' };
   }

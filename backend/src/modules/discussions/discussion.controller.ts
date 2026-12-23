@@ -66,7 +66,10 @@ export class DiscussionController {
       const userRole = req.user!.role;
       const discussionId = req.params.id as string;
 
-      const result = await DiscussionService.deleteDiscussion(userId, userRole, discussionId);
+      const result = await DiscussionService.deleteDiscussion(userId, userRole, discussionId, {
+        ip: req.ip || null,
+        userAgent: req.get('user-agent') || null,
+      });
       res.status(200).json(result);
     } catch (error) {
       next(error);

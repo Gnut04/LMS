@@ -10,6 +10,9 @@ import { ROLES } from '../../common/constants/roles';
 
 const router: Router = Router();
 
+// Lịch sử làm bài kiểm tra của chính học viên
+router.get('/lesson/:lessonId/my-attempts', protect, QuizController.getMyAttempts);
+
 // Lấy đề bài kiểm tra (Học viên & Giảng viên)
 router.get('/lesson/:lessonId', protect, QuizController.getQuiz);
 

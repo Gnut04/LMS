@@ -1,5 +1,13 @@
 import { Request, Response, NextFunction } from 'express';
 import { AdminService } from './admin.service';
+import { AuditLogService } from '../system/auditLog.service';
+
+function extractAuditMeta(req: Request) {
+  return {
+    ip: req.ip || null,
+    userAgent: req.get('user-agent') || null,
+  };
+}
 
 export class AdminController {
   static async getStats(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -7,6 +15,56 @@ export class AdminController {
       const date = req.query.date as string | undefined;
       const data = await AdminService.getSystemStats(date);
       res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getAuditLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await AuditLogService.getAuditLogs(req.query);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getOrders(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await AdminService.getAdminOrders(req.query);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async refundOrder(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const adminUserId = req.user!.userId;
+      const orderId = req.params.id as string;
+      const { reason } = req.body;
+      const result = await AdminService.refundOrder(
+        adminUserId,
+        orderId,
+        reason,
+        extractAuditMeta(req)
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async deleteReview(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const adminUserId = req.user!.userId;
+      const reviewId = req.params.id as string;
+      const result = await AdminService.deleteReview(
+        adminUserId,
+        reviewId,
+        extractAuditMeta(req)
+      );
+      res.status(200).json(result);
     } catch (error) {
       next(error);
     }
@@ -25,7 +83,7 @@ export class AdminController {
     try {
       const adminUserId = req.user!.userId;
       const courseId = req.params.id as string;
-      const result = await AdminService.approveCourse(adminUserId, courseId);
+      const result = await AdminService.approveCourse(adminUserId, courseId, extractAuditMeta(req));
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -37,7 +95,12 @@ export class AdminController {
       const adminUserId = req.user!.userId;
       const courseId = req.params.id as string;
       const { reason } = req.body;
-      const result = await AdminService.rejectCourse(adminUserId, courseId, reason);
+      const result = await AdminService.rejectCourse(
+        adminUserId,
+        courseId,
+        reason,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -48,7 +111,13 @@ export class AdminController {
     try {
       const adminUserId = req.user!.userId;
       const courseId = req.params.id as string;
-      const result = await AdminService.unpublishCourse(adminUserId, courseId);
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      const result = await AdminService.unpublishCourse(
+        adminUserId,
+        courseId,
+        reason,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -80,7 +149,12 @@ export class AdminController {
       const targetUserId = req.params.id as string;
       const { role } = req.body;
 
-      const result = await AdminService.updateUserRole(adminUserId, targetUserId, role);
+      const result = await AdminService.updateUserRole(
+        adminUserId,
+        targetUserId,
+        role,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -93,7 +167,12 @@ export class AdminController {
       const targetUserId = req.params.id as string;
       const { isBanned } = req.body;
 
-      const result = await AdminService.toggleUserBan(adminUserId, targetUserId, isBanned);
+      const result = await AdminService.toggleUserBan(
+        adminUserId,
+        targetUserId,
+        isBanned,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -102,7 +181,11 @@ export class AdminController {
 
   static async createCategory(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const category = await AdminService.createCategory(req.body);
+      const category = await AdminService.createCategory(
+        req.body,
+        req.user!.userId,
+        extractAuditMeta(req)
+      );
       res.status(201).json({ success: true, data: category });
     } catch (error) {
       next(error);
@@ -112,7 +195,12 @@ export class AdminController {
   static async updateCategory(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const categoryId = req.params.id as string;
-      const category = await AdminService.updateCategory(categoryId, req.body);
+      const category = await AdminService.updateCategory(
+        categoryId,
+        req.body,
+        req.user!.userId,
+        extractAuditMeta(req)
+      );
       res.status(200).json({ success: true, data: category });
     } catch (error) {
       next(error);
@@ -122,7 +210,32 @@ export class AdminController {
   static async deleteCategory(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const categoryId = req.params.id as string;
-      const result = await AdminService.deleteCategory(categoryId);
+      const result = await AdminService.deleteCategory(
+        categoryId,
+        req.user!.userId,
+        extractAuditMeta(req)
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async reassignAndDeleteCategory(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const adminUserId = req.user!.userId;
+      const sourceCategoryId = req.params.id as string;
+      const { targetCategoryId } = req.body;
+      const result = await AdminService.reassignAndDeleteCategory(
+        adminUserId,
+        sourceCategoryId,
+        targetCategoryId,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -144,7 +257,11 @@ export class AdminController {
     try {
       const adminUserId = req.user!.userId;
       const targetUserId = req.params.id as string;
-      const result = await AdminService.approveInstructor(adminUserId, targetUserId);
+      const result = await AdminService.approveInstructor(
+        adminUserId,
+        targetUserId,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);
@@ -156,7 +273,12 @@ export class AdminController {
       const adminUserId = req.user!.userId;
       const targetUserId = req.params.id as string;
       const { reason } = req.body;
-      const result = await AdminService.rejectInstructor(adminUserId, targetUserId, reason);
+      const result = await AdminService.rejectInstructor(
+        adminUserId,
+        targetUserId,
+        reason,
+        extractAuditMeta(req)
+      );
       res.status(200).json(result);
     } catch (error) {
       next(error);

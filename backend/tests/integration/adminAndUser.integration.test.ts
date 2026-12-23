@@ -253,12 +253,12 @@ describe('Integration: Admin Management, User Profile & Notifications', () => {
       .send({ reason: 'Noi dung chua dat chuan' });
     expect(rejCourse.status).toBe(200);
 
-    // Approve then unpublish
-    course.status = 'pending_review';
-    await course.save();
-    await request(app)
+    // Approve then unpublish (update DB directly since in-memory `course.status` was never mutated after reject)
+    await Course.updateOne({ _id: course._id }, { $set: { status: 'pending_review' } });
+    const appCourse = await request(app)
       .patch(`/api/v1/admin/courses/${course._id.toString()}/approve`)
       .set('Authorization', `Bearer ${adminTok}`);
+    expect(appCourse.status).toBe(200);
 
     const unpubCourse = await request(app)
       .patch(`/api/v1/admin/courses/${course._id.toString()}/unpublish`)

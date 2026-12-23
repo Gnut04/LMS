@@ -15,6 +15,9 @@ const Explore = lazy(() => import('./pages/Explore').then((m) => ({ default: m.E
 const CourseDetail = lazy(() => import('./pages/CourseDetail').then((m) => ({ default: m.CourseDetail })));
 const CoursePlayer = lazy(() => import('./pages/CoursePlayer').then((m) => ({ default: m.CoursePlayer })));
 const MyCourses = lazy(() => import('./pages/MyCourses').then((m) => ({ default: m.MyCourses })));
+const MyOrders = lazy(() => import('./pages/MyOrders').then((m) => ({ default: m.MyOrders })));
+const Notifications = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.Notifications })));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 const ProfileSettings = lazy(() => import('./pages/ProfileSettings').then((m) => ({ default: m.ProfileSettings })));
 const PublicProfile = lazy(() => import('./pages/PublicProfile').then((m) => ({ default: m.PublicProfile })));
 const MomoPaymentReturn = lazy(() => import('./pages/MomoPaymentReturn').then((m) => ({ default: m.MomoPaymentReturn })));
@@ -33,6 +36,8 @@ const AdminPayouts = lazy(() => import('./pages/admin/AdminPayouts').then((m) =>
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers').then((m) => ({ default: m.AdminUsers })));
 const AdminCategories = lazy(() => import('./pages/admin/AdminCategories').then((m) => ({ default: m.AdminCategories })));
 const AdminInstructorRequests = lazy(() => import('./pages/admin/AdminInstructorRequests').then((m) => ({ default: m.AdminInstructorRequests })));
+const AdminOrders = lazy(() => import('./pages/admin/AdminOrders').then((m) => ({ default: m.AdminOrders })));
+const AdminAuditLogs = lazy(() => import('./pages/admin/AdminAuditLogs').then((m) => ({ default: m.AdminAuditLogs })));
 
 function PageLoader() {
   return (
@@ -54,6 +59,8 @@ function App() {
               <Route path="/" element={<Home />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/my-courses" element={<MyCourses />} />
+              <Route path="/my-orders" element={<MyOrders />} />
+              <Route path="/notifications" element={<Notifications />} />
               <Route path="/profile" element={<ProfileSettings />} />
               <Route path="/settings" element={<ProfileSettings />} />
               <Route path="/user/:id" element={<PublicProfile />} />
@@ -87,11 +94,16 @@ function App() {
               <Route path="/admin" element={<AdminLayout />}>
                 <Route index element={<AdminDashboard />} />
                 <Route path="courses" element={<AdminCourses />} />
+                <Route path="orders" element={<AdminOrders />} />
                 <Route path="payouts" element={<AdminPayouts />} />
                 <Route path="users" element={<AdminUsers />} />
                 <Route path="categories" element={<AdminCategories />} />
                 <Route path="instructor-requests" element={<AdminInstructorRequests />} />
+                <Route path="audit-logs" element={<AdminAuditLogs />} />
               </Route>
+
+              {/* Fallback 404 Route */}
+              <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </Suspense>
         </ErrorBoundary>

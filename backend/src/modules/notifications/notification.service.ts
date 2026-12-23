@@ -2,8 +2,10 @@
  * backend/src/modules/notifications/notification.service.ts
  */
 
+import { Types } from 'mongoose';
 import { Notification, NotificationType } from './notification.model';
 import { User } from '../users/user.model';
+import { Errors } from '../../common/errors/AppError';
 
 export interface CreateNotificationDTO {
   userId: string;
@@ -62,15 +64,44 @@ export class NotificationService {
   }
 
   /**
-   * Lấy danh sách thông báo của người dùng
+   * Lấy danh sách thông báo của người dùng (hỗ trợ phân trang + unreadOnly)
    */
-  static async getUserNotifications(userId: string, limit = 30) {
-    const notifications = await Notification.find({ userId })
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean();
+  static async getUserNotifications(
+    userId: string,
+    options?: number | { page?: number; limit?: number; unreadOnly?: boolean }
+  ) {
+    const opts = typeof options === 'number' ? { limit: options } : options || {};
+    const page = Math.max(1, Math.floor(Number(opts.page)) || 1);
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(opts.limit)) || 20));
+    const unreadOnly = Boolean(opts.unreadOnly);
 
-    return notifications;
+    const filter: Record<string, any> = { userId };
+    if (unreadOnly) {
+      filter.isRead = false;
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [notifications, total, unreadCount] = await Promise.all([
+      Notification.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Notification.countDocuments(filter),
+      Notification.countDocuments({ userId, isRead: false }),
+    ]);
+
+    return {
+      notifications,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      unreadCount,
+    };
   }
 
   /**
@@ -85,11 +116,18 @@ export class NotificationService {
    * Đánh dấu 1 thông báo là đã đọc
    */
   static async markAsRead(notificationId: string, userId: string) {
+    if (!notificationId || !Types.ObjectId.isValid(notificationId)) {
+      throw Errors.notFound('Thông báo');
+    }
+
     const notification = await Notification.findOneAndUpdate(
       { _id: notificationId, userId },
       { isRead: true },
       { new: true }
     );
+    if (!notification) {
+      throw Errors.notFound('Thông báo');
+    }
     return notification;
   }
 
@@ -105,6 +143,10 @@ export class NotificationService {
    * Xóa một thông báo
    */
   static async deleteNotification(notificationId: string, userId: string) {
+    if (!notificationId || !Types.ObjectId.isValid(notificationId)) {
+      throw Errors.notFound('Thông báo');
+    }
+
     await Notification.findOneAndDelete({ _id: notificationId, userId });
     return { success: true, message: 'Đã xóa thông báo thành công.' };
   }

@@ -5,7 +5,9 @@
  */
 
 import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import { User, IUserProfile } from './user.model';
+import { RefreshToken } from '../auth/refreshToken.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { Course } from '../courses/course.model';
 import { NotificationService } from '../notifications/notification.service';
@@ -34,11 +36,11 @@ export class UserService {
   static async getMyProfile(userId: string) {
     const user = await User.findById(userId).select('+createdAt +updatedAt');
     if (!user) {
-      throw new Error('Người dùng không tồn tại');
+      throw Errors.notFound('Người dùng');
     }
 
     if (user.status === 'banned') {
-      throw new Error('Tài khoản của bạn đã bị khóa bởi Quản trị viên');
+      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên');
     }
 
     // Thống kê hoạt động
@@ -84,7 +86,7 @@ export class UserService {
    */
   static async updateProfile(userId: string, data: UpdateProfileDTO) {
     const user = await User.findById(userId);
-    if (!user) throw new Error('Người dùng không tồn tại');
+    if (!user) throw Errors.notFound('Người dùng');
 
     if (!user.profile) {
       user.profile = {
@@ -115,33 +117,37 @@ export class UserService {
   }
 
   /**
-   * Đổi mật khẩu tài khoản
+   * Đổi mật khẩu tài khoản & thu hồi toàn bộ phiên đăng nhập trên các thiết bị khác
    */
-  static async changePassword(userId: string, data: ChangePasswordDTO) {
-    const { currentPassword, newPassword } = data;
+  static async changePassword(
+    userId: string,
+    data: ChangePasswordDTO,
+    currentSessionId?: string
+  ) {
+    const { currentPassword, newPassword } = data || ({} as ChangePasswordDTO);
 
     if (!currentPassword || !newPassword) {
-      throw new Error('Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới');
+      throw Errors.badRequest('Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới');
     }
 
-    if (newPassword.length < 6) {
-      throw new Error('Mật khẩu mới phải có độ dài tối thiểu 6 ký tự');
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 8) {
+      throw Errors.badRequest('Mật khẩu mới phải có ít nhất 8 ký tự');
     }
 
     // Lấy user kèm passwordHash
     const user = await User.findById(userId).select('+passwordHash');
-    if (!user) throw new Error('Người dùng không tồn tại');
+    if (!user) throw Errors.notFound('Người dùng');
 
     // Xác thực mật khẩu cũ
     const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!isMatch) {
-      throw new Error('Mật khẩu hiện tại không chính xác');
+      throw Errors.badRequest('Mật khẩu hiện tại không chính xác');
     }
 
     // Không cho phép trùng mật khẩu cũ
     const isSameAsOld = await bcrypt.compare(newPassword, user.passwordHash);
     if (isSameAsOld) {
-      throw new Error('Mật khẩu mới không được trùng với mật khẩu hiện tại');
+      throw Errors.badRequest('Mật khẩu mới không được trùng với mật khẩu hiện tại');
     }
 
     // Hash mật khẩu mới
@@ -149,9 +155,26 @@ export class UserService {
     user.passwordHash = await bcrypt.hash(newPassword, salt);
     await user.save();
 
+    // Thu hồi toàn bộ phiên trên các thiết bị khác (giữ nguyên phiên hiện tại nếu hợp lệ)
+    const revokeFilter: Record<string, any> = {
+      userId: user._id,
+      isRevoked: false,
+    };
+    if (currentSessionId && mongoose.Types.ObjectId.isValid(currentSessionId)) {
+      revokeFilter._id = { $ne: new mongoose.Types.ObjectId(currentSessionId) };
+    }
+
+    await RefreshToken.updateMany(revokeFilter, {
+      $set: {
+        isRevoked: true,
+        revokedAt: new Date(),
+        revokedReason: 'password_changed',
+      },
+    });
+
     return {
       success: true,
-      message: 'Đổi mật khẩu thành công. Vui lòng sử dụng mật khẩu mới cho các lần đăng nhập tiếp theo.',
+      message: 'Đổi mật khẩu thành công. Các phiên đăng nhập trên thiết bị khác đã được thu hồi.',
     };
   }
 
@@ -160,13 +183,17 @@ export class UserService {
    * Tuyệt đối không trả về: password, email, phone, dateOfBirth, revenue
    */
   static async getPublicProfile(targetUserId: string) {
+    if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+      throw Errors.notFound('Người dùng');
+    }
+
     const user = await User.findById(targetUserId);
     if (!user) {
-      throw new Error('Người dùng không tồn tại');
+      throw Errors.notFound('Người dùng');
     }
 
     if (user.status === 'banned') {
-      throw new Error('Tài khoản này hiện đang bị tạm khóa');
+      throw Errors.forbidden('Tài khoản này hiện đang bị tạm khóa');
     }
 
     const isInstructor = user.role === 'instructor' || user.role === 'admin' || (user.role as string) === 'super_admin';

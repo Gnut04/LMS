@@ -30,15 +30,51 @@ export interface NotificationItem {
   updatedAt: string;
 }
 
+export interface NotificationsPageResponse {
+  data: NotificationItem[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
+  unreadCount: number;
+}
+
 export const notificationService = {
   /**
-   * Lấy danh sách thông báo của người dùng
+   * Lấy danh sách thông báo của người dùng (tương thích ngược NotificationBell)
    */
   getMyNotifications: async (limit = 25) => {
     const res = await apiClient.get<any, { success: boolean; data: NotificationItem[] }>(
       `/notifications?limit=${limit}`
     );
     return res.data;
+  },
+
+  /**
+   * Lấy danh sách thông báo có phân trang & lọc chưa đọc cho trang /notifications
+   */
+  getNotifications: async (params?: {
+    page?: number;
+    limit?: number;
+    unreadOnly?: boolean;
+  }): Promise<NotificationsPageResponse> => {
+    const res = await apiClient.get<any, { success: boolean } & NotificationsPageResponse>(
+      '/notifications',
+      {
+        params: {
+          page: params?.page ?? 1,
+          limit: params?.limit ?? 20,
+          unreadOnly: params?.unreadOnly ? 'true' : undefined,
+        },
+      }
+    );
+    return {
+      data: res.data || [],
+      pagination: res.pagination || { total: 0, page: 1, limit: 20, totalPages: 1 },
+      unreadCount: res.unreadCount ?? 0,
+    };
   },
 
   /**

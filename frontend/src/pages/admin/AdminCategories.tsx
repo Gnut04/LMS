@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type CategoryCourseItem } from '@/services/admin.service';
 import { type Category } from '@/services/course.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -23,6 +25,8 @@ export function AdminCategories() {
   const queryClient = useQueryClient();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState<any | null>(null);
+  const [reassignTargetId, setReassignTargetId] = useState<string>('');
 
   // Xem khóa học trong danh mục
   const [viewingCategory, setViewingCategory] = useState<any | null>(null);
@@ -52,13 +56,13 @@ export function AdminCategories() {
   const createCategoryMutation = useMutation({
     mutationFn: (payload: any) => adminService.createCategory(payload),
     onSuccess: () => {
-      alert('Tạo danh mục thành công');
+      toast.success('Tạo danh mục thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       handleCloseModal();
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể tạo danh mục'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể tạo danh mục');
     },
   });
 
@@ -67,13 +71,13 @@ export function AdminCategories() {
     mutationFn: ({ id, payload }: { id: string; payload: any }) =>
       adminService.updateCategory(id, payload),
     onSuccess: () => {
-      alert('Cập nhật danh mục thành công');
+      toast.success('Cập nhật danh mục thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       handleCloseModal();
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể cập nhật danh mục'}`);
+      toast.error(parseErrorMessage(err) || 'Không thể cập nhật danh mục');
     },
   });
 
@@ -81,13 +85,32 @@ export function AdminCategories() {
   const deleteCategoryMutation = useMutation({
     mutationFn: (id: string) => adminService.deleteCategory(id),
     onSuccess: () => {
-      alert('Đã xóa danh mục thành công');
+      setDeletingCategory(null);
+      toast.success('Đã xóa danh mục thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       if (viewingCategory?._id) setViewingCategory(null);
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể xóa danh mục'}`);
+      setDeletingCategory(null);
+      toast.error(parseErrorMessage(err) || 'Không thể xóa danh mục');
+    },
+  });
+
+  // Mutation Chuyển khóa học & Xóa danh mục
+  const reassignDeleteMutation = useMutation({
+    mutationFn: ({ id, targetCategoryId }: { id: string; targetCategoryId: string }) =>
+      adminService.reassignAndDeleteCategory(id, targetCategoryId),
+    onSuccess: (res) => {
+      setDeletingCategory(null);
+      setReassignTargetId('');
+      toast.success(res.message || 'Đã chuyển khóa học và xóa danh mục thành công');
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['categories'] });
+      if (viewingCategory?._id) setViewingCategory(null);
+    },
+    onError: (err: any) => {
+      toast.error(parseErrorMessage(err) || 'Không thể chuyển khóa học và xóa danh mục');
     },
   });
 
@@ -132,14 +155,13 @@ export function AdminCategories() {
 
   const handleDelete = (cat: any, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (cat.courseCount > 0) {
-      alert(`Không thể xóa danh mục "${cat.name}" vì đang có ${cat.courseCount} khóa học liên quan.`);
+    const otherCategories = categories.filter((c: any) => c._id !== cat._id);
+    if (cat.courseCount > 0 && otherCategories.length === 0) {
+      toast.warning(`Không thể xóa danh mục cuối cùng "${cat.name}" vì đang có ${cat.courseCount} khóa học liên quan.`);
       return;
     }
-
-    if (window.confirm(`Bạn có chắc chắn muốn xóa danh mục "${cat.name}"?`)) {
-      deleteCategoryMutation.mutate(cat._id);
-    }
+    setReassignTargetId(otherCategories[0]?._id || '');
+    setDeletingCategory(cat);
   };
 
   return (
@@ -449,6 +471,87 @@ export function AdminCategories() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xác nhận xóa hoặc chuyển khóa học & xóa danh mục */}
+      {deletingCategory && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              {deletingCategory.courseCount > 0
+                ? 'Chuyển khóa học & Xóa danh mục'
+                : 'Xác nhận xóa danh mục'}
+            </h3>
+            {deletingCategory.courseCount > 0 ? (
+              <div className="space-y-3 text-xs text-slate-600">
+                <p className="leading-relaxed">
+                  Danh mục <strong>&ldquo;{deletingCategory.name}&rdquo;</strong> đang chứa{' '}
+                  <strong>{deletingCategory.courseCount} khóa học</strong>. Chọn danh mục đích để chuyển toàn bộ khóa học sang trước khi xóa:
+                </p>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Danh mục đích *</label>
+                  <select
+                    value={reassignTargetId}
+                    onChange={(e) => setReassignTargetId(e.target.value)}
+                    className="w-full h-9 text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    {categories
+                      .filter((c: any) => c._id !== deletingCategory._id)
+                      .map((c: any) => (
+                        <option key={c._id} value={c._id}>
+                          {c.name} ({c.courseCount || 0} khóa học)
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Bạn có chắc chắn muốn xóa danh mục <strong>&ldquo;{deletingCategory.name}&rdquo;</strong>? Hành động này không thể hoàn tác.
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setDeletingCategory(null);
+                  setReassignTargetId('');
+                }}
+                className="text-xs rounded-xl"
+              >
+                Hủy
+              </Button>
+              {deletingCategory.courseCount > 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!reassignTargetId || reassignDeleteMutation.isPending}
+                  onClick={() =>
+                    reassignDeleteMutation.mutate({
+                      id: deletingCategory._id,
+                      targetCategoryId: reassignTargetId,
+                    })
+                  }
+                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-xl px-4"
+                >
+                  {reassignDeleteMutation.isPending ? 'Đang chuyển & xóa...' : 'Chuyển & Xóa danh mục'}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={deleteCategoryMutation.isPending}
+                  onClick={() => deleteCategoryMutation.mutate(deletingCategory._id)}
+                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-xl px-4"
+                >
+                  {deleteCategoryMutation.isPending ? 'Đang xóa...' : 'Xác nhận xóa'}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}

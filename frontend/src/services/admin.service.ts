@@ -12,13 +12,13 @@ export interface AdminStats {
   draftCoursesCount: number;
   pendingCoursesCount?: number;
   rejectedCoursesCount?: number;
+  pendingPayoutsCount?: number;
 }
 
 export interface DailyBreakdownItem {
   date: string;
   revenue: number;
   count: number;
-  orders: any[];
 }
 
 export interface AdminDashboardData {
@@ -54,9 +54,13 @@ export interface InstructorRequestItem {
   role: string;
   status: string;
   instructorStatus: 'pending' | 'approved' | 'rejected';
+  instructorRejectionReason?: string | null;
   profile?: {
     firstName?: string;
     lastName?: string;
+    avatar?: string;
+    bio?: string;
+    phone?: string;
   };
   createdAt: string;
 }
@@ -147,6 +151,80 @@ export interface CategoryCoursesResponse {
   totalCourses: number;
 }
 
+export interface AuditLogItem {
+  _id: string;
+  userId?: {
+    _id: string;
+    email: string;
+    role: string;
+    profile?: {
+      firstName?: string;
+      lastName?: string;
+    };
+  } | null;
+  action: string;
+  resource: string;
+  resourceId?: string | null;
+  changes?: Record<string, any> | null;
+  ip?: string | null;
+  userAgent?: string | null;
+  status: 'success' | 'failure';
+  errorMessage?: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogsResponse {
+  logs: AuditLogItem[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
+}
+
+export interface AdminOrderItem {
+  _id: string;
+  orderCode?: string;
+  transactionId?: string;
+  amount: number;
+  status: 'pending' | 'completed' | 'cancelled' | 'failed' | 'refunded';
+  paymentMethod: string;
+  refundReason?: string | null;
+  refundedAt?: string | null;
+  refundedBy?: {
+    _id: string;
+    email: string;
+    profile?: { firstName?: string; lastName?: string };
+  } | null;
+  userId?: {
+    _id: string;
+    email: string;
+    profile?: { firstName?: string; lastName?: string };
+  } | null;
+  courseId?: {
+    _id: string;
+    title: string;
+    slug: string;
+    price: number;
+  } | null;
+  createdAt: string;
+}
+
+export interface AdminOrdersResponse {
+  orders: AdminOrderItem[];
+  summary: {
+    totalOrders: number;
+    totalAmount: number;
+  };
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
+}
+
 export const adminService = {
   getStats: async (params?: { date?: string }) => {
     return apiClient.get<any, { success: boolean; data: AdminDashboardData }>('/admin/stats', { params });
@@ -165,8 +243,11 @@ export const adminService = {
     return apiClient.patch<any, { success: boolean; message: string; course: any }>(`/admin/courses/${courseId}/reject`, { reason });
   },
 
-  unpublishCourse: async (courseId: string) => {
-    return apiClient.patch<any, { success: boolean; message: string; course: any }>(`/admin/courses/${courseId}/unpublish`);
+  unpublishCourse: async (courseId: string, reason?: string) => {
+    return apiClient.patch<any, { success: boolean; message: string; course: any }>(
+      `/admin/courses/${courseId}/unpublish`,
+      reason ? { reason } : {}
+    );
   },
 
   getCategoryCourses: async (categoryId: string) => {
@@ -195,6 +276,59 @@ export const adminService = {
 
   deleteCategory: async (id: string) => {
     return apiClient.delete<any, { success: boolean; message: string }>(`/admin/categories/${id}`);
+  },
+
+  reassignAndDeleteCategory: async (id: string, targetCategoryId: string) => {
+    return apiClient.patch<any, { success: boolean; message: string; movedCoursesCount: number }>(
+      `/admin/categories/${id}/reassign-and-delete`,
+      { targetCategoryId }
+    );
+  },
+
+  // Audit Logs (Super Admin only)
+  getAuditLogs: async (params?: {
+    page?: number;
+    limit?: number;
+    action?: string;
+    resource?: string;
+    userId?: string;
+    status?: string;
+    from?: string;
+    to?: string;
+  }) => {
+    return apiClient.get<any, { success: boolean; data: AuditLogsResponse }>('/admin/audit-logs', {
+      params,
+    });
+  },
+
+  // Orders & Refunds
+  getOrders: async (params?: {
+    q?: string;
+    status?: string;
+    paymentMethod?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    return apiClient.get<any, { success: boolean; data: AdminOrdersResponse }>('/admin/orders', {
+      params,
+    });
+  },
+
+  refundOrder: async (orderId: string, reason: string) => {
+    return apiClient.post<
+      any,
+      { success: boolean; message: string; order: AdminOrderItem; walletOverdrawnWarning?: boolean }
+    >(`/admin/orders/${orderId}/refund`, { reason });
+  },
+
+  // Community Moderation (Reviews)
+  deleteReview: async (reviewId: string) => {
+    return apiClient.delete<
+      any,
+      { success: boolean; message: string; courseStats: { rating: number; ratingCount: number } }
+    >(`/admin/reviews/${reviewId}`);
   },
 
   // Instructor Approval APIs

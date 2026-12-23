@@ -8,6 +8,8 @@ const router: Router = Router();
 router.post('/register', authIpRateLimiter, AuthController.register);
 router.post('/login', authIpRateLimiter, authAccountRateLimiter, AuthController.login);
 router.get('/me', protect, AuthController.getMe);
+router.get('/sessions', protect, AuthController.getSessions);
+router.delete('/sessions/:sessionId', protect, AuthController.revokeSession);
 router.post('/refresh', verifyCookieCsrf, AuthController.refresh);
 router.post('/logout', verifyCookieCsrf, protectOptional, AuthController.logout);
 router.post('/logout-all', verifyCookieCsrf, protect, AuthController.logoutAll);

@@ -333,4 +333,36 @@ export class AuthController {
       next(error);
     }
   }
+
+  /**
+   * Lấy danh sách phiên đăng nhập đang hoạt động của user hiện tại
+   */
+  static async getSessions(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.userId;
+      const currentSessionId = req.user?.sessionId;
+      const sessions = await AuthService.getActiveSessions(userId, currentSessionId);
+      res.status(200).json({
+        success: true,
+        data: sessions,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Thu hồi 1 phiên đăng nhập cụ thể trên thiết bị khác
+   */
+  static async revokeSession(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.userId;
+      const currentSessionId = req.user?.sessionId;
+      const sessionId = req.params.sessionId as string;
+      const result = await AuthService.revokeSessionById(userId, sessionId, currentSessionId);
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
 }

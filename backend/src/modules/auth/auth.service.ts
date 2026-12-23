@@ -740,4 +740,74 @@ export class AuthService {
 
     return { success: true };
   }
+
+  /**
+   * Lấy danh sách các phiên đăng nhập đang hoạt động của chính người dùng (tối đa 3 thiết bị)
+   * Tuyệt đối không trả về tokenHash hoặc previousTokenHash.
+   */
+  static async getActiveSessions(userId: string, currentSessionId?: string) {
+    const sessions = await RefreshToken.find({
+      userId,
+      isRevoked: false,
+      expiresAt: { $gt: new Date() },
+    })
+      .select('_id userAgent ip createdAt lastRotatedAt expiresAt')
+      .sort({ lastRotatedAt: -1, createdAt: -1 })
+      .lean();
+
+    return sessions.map((doc) => ({
+      sessionId: doc._id.toString(),
+      userAgent: doc.userAgent || '',
+      ip: doc.ip || '',
+      createdAt: doc.createdAt,
+      lastRotatedAt: doc.lastRotatedAt || doc.createdAt,
+      expiresAt: doc.expiresAt,
+      isCurrent: Boolean(currentSessionId && doc._id.toString() === currentSessionId),
+    }));
+  }
+
+  /**
+   * Thu hồi 1 phiên đăng nhập cụ thể trên thiết bị khác (chống IDOR + chặn thu hồi phiên hiện tại)
+   */
+  static async revokeSessionById(
+    userId: string,
+    sessionId: string,
+    currentSessionId?: string
+  ) {
+    if (!sessionId || !/^[0-9a-fA-F]{24}$/.test(sessionId)) {
+      throw Errors.notFound('Phiên đăng nhập');
+    }
+
+    if (currentSessionId && sessionId === currentSessionId) {
+      throw Errors.badRequest(
+        'Không thể thu hồi phiên hiện tại tại đây. Vui lòng sử dụng chức năng Đăng xuất.'
+      );
+    }
+
+    const revoked = await RefreshToken.findOneAndUpdate(
+      {
+        _id: sessionId,
+        userId,
+        isRevoked: false,
+      },
+      {
+        $set: {
+          isRevoked: true,
+          revokedAt: new Date(),
+          revokedReason: 'revoked_by_user',
+        },
+      },
+      { new: true }
+    );
+
+    if (!revoked) {
+      throw Errors.notFound('Phiên đăng nhập');
+    }
+
+    return {
+      success: true,
+      message: 'Đã đăng xuất khỏi thiết bị được chọn thành công.',
+      sessionId: revoked._id.toString(),
+    };
+  }
 }

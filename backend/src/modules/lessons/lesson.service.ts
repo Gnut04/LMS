@@ -10,6 +10,7 @@ import { Discussion } from '../discussions/discussion.model';
 import { Progress } from '../progress/progress.model';
 import { deleteFileFromR2, extractFileKeyFromUrl, normalizeInternalMediaUrl } from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
+import { sanitizeLessonHtml } from '../../utils/sanitizeHtml';
 import { Errors } from '../../common/errors/AppError';
 
 function sanitizeLessonContentPayload(rawContent: any) {
@@ -20,6 +21,9 @@ function sanitizeLessonContentPayload(rawContent: any) {
   }
   if (cleaned.fileUrl !== undefined && cleaned.fileUrl !== null) {
     cleaned.fileUrl = normalizeInternalMediaUrl(cleaned.fileUrl) ?? cleaned.fileUrl;
+  }
+  if (typeof cleaned.text === 'string') {
+    cleaned.text = sanitizeLessonHtml(cleaned.text);
   }
   if (cleaned.videoDuration === undefined && typeof cleaned.duration === 'number') {
     cleaned.videoDuration = cleaned.duration;

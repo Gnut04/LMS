@@ -114,7 +114,7 @@ async function runNotificationsTest() {
     console.log(`   -> Số thông báo chưa đọc của Học viên: ${studentUnreadCount}`);
     console.log(`   -> Số thông báo chưa đọc của Admin: ${adminUnreadCount}`);
 
-    if (instructorUnreadCount === 3 && instructorList.length === 3 && studentUnreadCount === 1 && adminUnreadCount >= 1) {
+    if (instructorUnreadCount === 3 && instructorList.notifications.length === 3 && studentUnreadCount === 1 && adminUnreadCount >= 1) {
       console.log('   ✅ PASS Test 2: Đếm thông báo chưa đọc và lấy danh sách chuẩn xác 100%.');
     } else {
       throw new Error('Test 2 FAILED: Số lượng thông báo chưa đọc không khớp!');

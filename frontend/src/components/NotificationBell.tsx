@@ -230,6 +230,20 @@ export function NotificationBell() {
               })
             )}
           </div>
+
+          {/* Footer: Xem tất cả thông báo */}
+          <div className="border-t border-slate-100 bg-slate-50/70 p-2">
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(false);
+                navigate('/notifications');
+              }}
+              className="w-full py-1.5 rounded-xl text-xs font-semibold text-blue-600 hover:text-blue-700 hover:bg-blue-50/80 transition-colors cursor-pointer"
+            >
+              Xem tất cả thông báo
+            </button>
+          </div>
         </div>
       )}
     </div>

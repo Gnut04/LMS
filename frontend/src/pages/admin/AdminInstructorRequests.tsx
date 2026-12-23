@@ -9,8 +9,10 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type InstructorRequestItem } from '@/services/admin.service';
+import { parseErrorMessage } from '@/services/api';
+import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
-import { CheckCircle, XCircle, Clock, GraduationCap, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CheckCircle, XCircle, Clock, GraduationCap, ChevronLeft, ChevronRight, Phone } from 'lucide-react';
 
 type TabStatus = 'pending' | 'approved' | 'rejected';
 
@@ -18,6 +20,7 @@ export function AdminInstructorRequests() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<TabStatus>('pending');
   const [page, setPage] = useState(1);
+  const [approveModal, setApproveModal] = useState<{ userId: string; name: string } | null>(null);
   const [rejectModal, setRejectModal] = useState<{ userId: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
@@ -34,40 +37,45 @@ export function AdminInstructorRequests() {
   const approveMutation = useMutation({
     mutationFn: (userId: string) => adminService.approveInstructor(userId),
     onSuccess: (res) => {
-      alert(res.message || 'Đã phê duyệt thành công');
+      setApproveModal(null);
+      toast.success(res.message || 'Đã phê duyệt tài khoản Giảng viên thành công');
       queryClient.invalidateQueries({ queryKey: ['admin-instructor-requests'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message}`);
+      setApproveModal(null);
+      toast.error(parseErrorMessage(err) || 'Không thể phê duyệt yêu cầu');
     },
   });
 
   // Mutation từ chối
   const rejectMutation = useMutation({
-    mutationFn: ({ userId, reason }: { userId: string; reason?: string }) =>
+    mutationFn: ({ userId, reason }: { userId: string; reason: string }) =>
       adminService.rejectInstructor(userId, reason),
     onSuccess: (res) => {
-      alert(res.message || 'Đã từ chối yêu cầu');
+      toast.success(res.message || 'Đã từ chối yêu cầu Giảng viên');
       setRejectModal(null);
       setRejectReason('');
       queryClient.invalidateQueries({ queryKey: ['admin-instructor-requests'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
     onError: (err: any) => {
-      alert(`Lỗi: ${err?.response?.data?.error || err.message}`);
+      toast.error(parseErrorMessage(err) || 'Không thể từ chối yêu cầu');
     },
   });
 
   const handleApprove = (u: InstructorRequestItem) => {
     const name = u.profile?.firstName ? `${u.profile.firstName} ${u.profile.lastName || ''}`.trim() : u.email;
-    if (window.confirm(`Phê duyệt tài khoản Giảng viên cho "${name}"?`)) {
-      approveMutation.mutate(u._id);
-    }
+    setApproveModal({ userId: u._id, name });
   };
 
   const handleRejectSubmit = () => {
     if (!rejectModal) return;
-    rejectMutation.mutate({ userId: rejectModal.userId, reason: rejectReason.trim() || undefined });
+    if (!rejectReason.trim()) {
+      toast.warning('Vui lòng nhập lý do từ chối yêu cầu đăng ký Giảng viên.');
+      return;
+    }
+    rejectMutation.mutate({ userId: rejectModal.userId, reason: rejectReason.trim() });
   };
 
   const tabs: { key: TabStatus; label: string; color: string }[] = [
@@ -154,9 +162,24 @@ export function AdminInstructorRequests() {
                           <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs shrink-0">
                             {fullName.charAt(0).toUpperCase()}
                           </div>
-                          <div>
+                          <div className="min-w-0">
                             <span className="font-bold text-slate-900 block">{fullName}</span>
                             <span className="text-[11px] text-slate-400 block">{u.email}</span>
+                            {u.profile?.phone && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 mt-0.5">
+                                <Phone className="w-3 h-3 text-slate-400" /> {u.profile.phone}
+                              </span>
+                            )}
+                            {u.profile?.bio && (
+                              <p className="text-[11px] text-slate-600 mt-1 max-w-md line-clamp-2 bg-slate-50 border border-slate-100 rounded-lg px-2 py-1">
+                                {u.profile.bio}
+                              </p>
+                            )}
+                            {u.instructorStatus === 'rejected' && u.instructorRejectionReason && (
+                              <p className="text-[11px] text-rose-700 mt-1 max-w-md bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                                <strong>Lý do từ chối:</strong> {u.instructorRejectionReason}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -247,19 +270,50 @@ export function AdminInstructorRequests() {
         )}
       </div>
 
+      {/* Modal xác nhận phê duyệt */}
+      {approveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md mx-4 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Xác nhận phê duyệt Giảng viên</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Bạn có chắc chắn muốn phê duyệt tài khoản Giảng viên cho <strong>{approveModal.name}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setApproveModal(null)}
+                className="h-8 px-4 text-xs rounded-xl"
+              >
+                Hủy
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => approveMutation.mutate(approveModal.userId)}
+                disabled={approveMutation.isPending}
+                className="h-8 px-4 text-xs rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                {approveMutation.isPending ? 'Đang duyệt...' : 'Xác nhận duyệt'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal từ chối */}
       {rejectModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
           <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-md mx-4">
             <h3 className="text-sm font-bold text-slate-900 mb-1">Từ chối yêu cầu Giảng viên</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Tài khoản: <strong>{rejectModal.name}</strong>. Lý do sẽ được gửi qua email cho người dùng.
+              Tài khoản: <strong>{rejectModal.name}</strong>. Vui lòng nhập rõ lý do để người dùng bổ sung hồ sơ.
             </p>
             <textarea
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Nhập lý do từ chối (không bắt buộc)..."
+              placeholder="Nhập lý do từ chối (bắt buộc)..."
               rows={3}
+              required
               className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-700 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-red-300 resize-none"
             />
             <div className="flex justify-end gap-2 mt-4">
@@ -274,7 +328,7 @@ export function AdminInstructorRequests() {
               <Button
                 size="sm"
                 onClick={handleRejectSubmit}
-                disabled={rejectMutation.isPending}
+                disabled={rejectMutation.isPending || !rejectReason.trim()}
                 className="h-8 px-4 text-xs rounded-xl bg-red-600 hover:bg-red-700 text-white"
               >
                 {rejectMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}

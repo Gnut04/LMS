@@ -265,12 +265,21 @@ export class PayoutService {
       throw Errors.badRequest('Trạng thái xử lý không hợp lệ. Chỉ chấp nhận completed hoặc rejected.');
     }
 
+    const trimmedNote = typeof adminNote === 'string' ? adminNote.trim() : '';
+    if (trimmedNote.length < 3) {
+      throw Errors.badRequest(
+        status === 'completed'
+          ? 'Vui lòng nhập mã giao dịch hoặc chứng từ chuyển khoản đối soát (tối thiểu 3 ký tự).'
+          : 'Vui lòng nhập lý do từ chối yêu cầu rút tiền (tối thiểu 3 ký tự).'
+      );
+    }
+
     const payout = await Payout.findOneAndUpdate(
       { _id: payoutId, status: { $in: ['pending', 'approved'] } },
       {
         $set: {
           status,
-          adminNote: adminNote?.trim() || undefined,
+          adminNote: trimmedNote,
           processedBy: adminId as any,
           processedAt: new Date(),
         },
