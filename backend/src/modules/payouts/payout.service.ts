@@ -11,6 +11,11 @@ import { Enrollment } from '../enrollments/enrollment.model';
 import { User } from '../users/user.model';
 import { NotificationService } from '../notifications/notification.service';
 import { Errors } from '../../common/errors/AppError';
+import {
+  PLATFORM_FEE_RATE,
+  INSTRUCTOR_SHARE_RATE,
+  calculateRevenueSplit,
+} from '../../common/constants/revenue';
 
 export class PayoutService {
   /**
@@ -27,13 +32,13 @@ export class PayoutService {
       status: { $in: ['active', 'completed'] },
     }).lean();
 
-    // 3. Tính tổng doanh số bán (Gross Sales)
+    // 3. Tính tổng doanh số bán (Gross Sales) theo tỷ lệ 95% Giảng viên / 5% Phí hạ tầng
     const totalGrossSales = enrollments.reduce((sum, e) => sum + (e.price || 0), 0);
-    const instructorShareRate = 0.8; // Giảng viên hưởng 80%
-    const platformFeeRate = 0.2;     // Sàn giữ 20%
+    const instructorShareRate = INSTRUCTOR_SHARE_RATE;
+    const platformFeeRate = PLATFORM_FEE_RATE;
 
-    const totalInstructorEarned = Math.round(totalGrossSales * instructorShareRate);
-    const totalPlatformFee = Math.round(totalGrossSales * platformFeeRate);
+    const { instructorEarned: totalInstructorEarned, platformFee: totalPlatformFee } =
+      calculateRevenueSplit(totalGrossSales);
 
     // 4. Lấy lịch sử rút tiền của giảng viên
     const payouts = await Payout.find({ instructorId }).sort({ createdAt: -1 }).lean();
@@ -54,7 +59,7 @@ export class PayoutService {
         (e) => e.courseId.toString() === c._id.toString()
       );
       const grossRevenue = courseEnrollments.reduce((sum, e) => sum + (e.price || 0), 0);
-      const instructorEarnings = Math.round(grossRevenue * instructorShareRate);
+      const { instructorEarned: instructorEarnings } = calculateRevenueSplit(grossRevenue);
       const studentCount = courseEnrollments.length;
 
       return {
@@ -122,16 +127,22 @@ export class PayoutService {
     // Tính tổng thu nhập và số tiền đã chi trả thực tế
     const analytics = await this.getInstructorRevenueAnalytics(instructorId);
 
-    // Đảm bảo InstructorWallet tồn tại (khởi tạo reservedBalance từ các payout pending/approved hiện hữu nếu có)
+    // Đảm bảo InstructorWallet tồn tại (khởi tạo reservedBalance & paidOutBalance từ dữ liệu hiện hữu nếu có)
     await InstructorWallet.findOneAndUpdate(
       { instructorId },
-      { $setOnInsert: { instructorId, reservedBalance: analytics.totalPendingPayout } },
+      {
+        $setOnInsert: {
+          instructorId,
+          reservedBalance: analytics.totalPendingPayout,
+          paidOutBalance: analytics.totalPaidOut,
+        },
+      },
       { upsert: true, new: true }
     );
 
-    // Giữ chỗ nguyên tử (Atomic Reservation): chỉ thành công khi tổng đã chi + đang giữ chỗ + amount <= tổng thu nhập
-    const maxAllowedReserved = analytics.totalInstructorEarned - analytics.totalPaidOut - amount;
-    if (maxAllowedReserved < 0) {
+    // Giữ chỗ nguyên tử (Atomic Reservation): chỉ thành công khi paidOutBalance + reservedBalance + amount <= tổng thu nhập
+    const maxCombinedBalance = analytics.totalInstructorEarned - amount;
+    if (maxCombinedBalance < 0) {
       throw Errors.badRequest(
         `Số dư khả dụng hiện tại (${analytics.availableBalance.toLocaleString('vi-VN')} đ) không đủ để rút ${amount.toLocaleString('vi-VN')} đ.`
       );
@@ -140,7 +151,12 @@ export class PayoutService {
     const reservedWallet = await InstructorWallet.findOneAndUpdate(
       {
         instructorId,
-        reservedBalance: { $lte: maxAllowedReserved },
+        $expr: {
+          $lte: [
+            { $add: ['$reservedBalance', { $ifNull: ['$paidOutBalance', 0] }] },
+            maxCombinedBalance,
+          ],
+        },
       },
       {
         $inc: { reservedBalance: amount },
@@ -157,8 +173,8 @@ export class PayoutService {
       payout = await Payout.create({
         instructorId,
         amount,
-        platformFeeRate: 0.2,
-        instructorShareRate: 0.8,
+        platformFeeRate: PLATFORM_FEE_RATE,
+        instructorShareRate: INSTRUCTOR_SHARE_RATE,
         netAmount: amount,
         bankInfo: {
           bankName: bankInfo.bankName.trim(),
@@ -274,32 +290,126 @@ export class PayoutService {
       );
     }
 
-    const payout = await Payout.findOneAndUpdate(
-      { _id: payoutId, status: { $in: ['pending', 'approved'] } },
-      {
-        $set: {
-          status,
-          adminNote: trimmedNote,
-          processedBy: adminId as any,
-          processedAt: new Date(),
-        },
-      },
-      { new: true }
-    );
+    let payout: any = null;
 
-    if (!payout) {
-      const existing = await Payout.findById(payoutId).lean();
-      if (!existing) {
-        throw Errors.notFound('Không tìm thấy yêu cầu rút tiền.');
+    if (status === 'completed') {
+      const pendingPayout = await Payout.findOne({
+        _id: payoutId,
+        status: { $in: ['pending', 'approved'] },
+      }).lean();
+
+      if (!pendingPayout) {
+        const existing = await Payout.findById(payoutId).lean();
+        if (!existing) {
+          throw Errors.notFound('Không tìm thấy yêu cầu rút tiền.');
+        }
+        throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
       }
-      throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
-    }
 
-    // Giải phóng reservation đúng một lần khi chuyển từ pending/approved sang completed hoặc rejected
-    await InstructorWallet.updateOne(
-      { instructorId: payout.instructorId, reservedBalance: { $gte: payout.amount } },
-      { $inc: { reservedBalance: -payout.amount } }
-    );
+      // [AUD-P1-03] Kiểm tra lại số dư thực tế sau hoàn tiền và cập nhật nguyên tử (reservedBalance -> paidOutBalance)
+      const analytics = await this.getInstructorRevenueAnalytics(
+        pendingPayout.instructorId.toString()
+      );
+      await InstructorWallet.findOneAndUpdate(
+        { instructorId: pendingPayout.instructorId },
+        {
+          $setOnInsert: {
+            instructorId: pendingPayout.instructorId,
+            reservedBalance: analytics.totalPendingPayout,
+            paidOutBalance: analytics.totalPaidOut,
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      const maxAllowedPaidOut = analytics.totalInstructorEarned - pendingPayout.amount;
+      if (maxAllowedPaidOut < 0) {
+        throw Errors.conflict(
+          'Số dư thực tế của giảng viên hiện không đủ để phê duyệt chi trả (có thể do đơn hàng vừa được hoàn tiền). Vui lòng từ chối hoặc đối soát lại.'
+        );
+      }
+
+      const settledWallet = await InstructorWallet.findOneAndUpdate(
+        {
+          instructorId: pendingPayout.instructorId,
+          reservedBalance: { $gte: pendingPayout.amount },
+          $expr: {
+            $lte: [{ $ifNull: ['$paidOutBalance', 0] }, maxAllowedPaidOut],
+          },
+        },
+        {
+          $inc: {
+            reservedBalance: -pendingPayout.amount,
+            paidOutBalance: pendingPayout.amount,
+          },
+        },
+        { new: true }
+      );
+
+      if (!settledWallet) {
+        const latestPayout = await Payout.findById(payoutId).lean();
+        if (latestPayout && !['pending', 'approved'].includes(latestPayout.status)) {
+          throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
+        }
+        throw Errors.conflict(
+          'Số dư khả dụng hoặc giữ chỗ của giảng viên không đủ để hoàn tất chi trả (có thể do đơn hàng đã hoàn tiền hoặc có lệnh xử lý song song).'
+        );
+      }
+
+      payout = await Payout.findOneAndUpdate(
+        { _id: payoutId, status: { $in: ['pending', 'approved'] } },
+        {
+          $set: {
+            status: 'completed',
+            adminNote: trimmedNote,
+            processedBy: adminId as any,
+            processedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
+
+      if (!payout) {
+        // Rollback atomic wallet update nếu payout vừa bị tiến trình khác xử lý đồng thời
+        await InstructorWallet.updateOne(
+          { instructorId: pendingPayout.instructorId },
+          {
+            $inc: {
+              reservedBalance: pendingPayout.amount,
+              paidOutBalance: -pendingPayout.amount,
+            },
+          }
+        );
+        throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
+      }
+    } else {
+      payout = await Payout.findOneAndUpdate(
+        { _id: payoutId, status: { $in: ['pending', 'approved'] } },
+        {
+          $set: {
+            status: 'rejected',
+            adminNote: trimmedNote,
+            processedBy: adminId as any,
+            processedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
+
+      if (!payout) {
+        const existing = await Payout.findById(payoutId).lean();
+        if (!existing) {
+          throw Errors.notFound('Không tìm thấy yêu cầu rút tiền.');
+        }
+        throw Errors.badRequest('Yêu cầu rút tiền này đã được xử lý trước đó.');
+      }
+
+      // Giải phóng reservation đúng một lần khi từ chối
+      await InstructorWallet.updateOne(
+        { instructorId: payout.instructorId, reservedBalance: { $gte: payout.amount } },
+        { $inc: { reservedBalance: -payout.amount } }
+      );
+    }
 
     // Gửi thông báo kết quả chi trả cho Giảng viên
     if (status === 'completed') {
@@ -396,13 +506,12 @@ export class PayoutService {
     ]);
 
     const totalGross = allMatchingPrices.reduce((sum, e) => sum + (e.price || 0), 0);
-    const totalInstructorEarned = Math.round(totalGross * 0.8);
-    const totalPlatformFee = totalGross - totalInstructorEarned;
+    const { instructorEarned: totalInstructorEarned, platformFee: totalPlatformFee } =
+      calculateRevenueSplit(totalGross);
 
     const transactions = enrollments.map((e: any) => {
       const grossAmount = e.price || 0;
-      const instructorEarned = Math.round(grossAmount * 0.8);
-      const platformFee = grossAmount - instructorEarned;
+      const { instructorEarned, platformFee } = calculateRevenueSplit(grossAmount);
       const studentFirst = e.userId?.profile?.firstName || '';
       const studentLast = e.userId?.profile?.lastName || '';
       const studentName = `${studentFirst} ${studentLast}`.trim() || e.userId?.email || 'Học viên';

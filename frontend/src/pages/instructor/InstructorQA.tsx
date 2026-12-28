@@ -57,6 +57,7 @@ export function InstructorQA() {
     onSuccess: (res) => {
       toast.success(res.data.isPinned ? 'Đã ghim câu hỏi lên đầu bài học' : 'Đã bỏ ghim câu hỏi');
       queryClient.invalidateQueries({ queryKey: ['instructor-qa-inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['lesson-discussions'] });
     },
     onError: (err) => {
       toast.error(parseErrorMessage(err) || 'Không thể thay đổi trạng thái ghim');
@@ -79,6 +80,7 @@ export function InstructorQA() {
       toast.success('Đã gửi câu trả lời cho học viên');
       setReplyDrafts((prev) => ({ ...prev, [variables.parentId]: '' }));
       queryClient.invalidateQueries({ queryKey: ['instructor-qa-inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['lesson-discussions'] });
     },
     onError: (err) => {
       toast.error(parseErrorMessage(err) || 'Không thể gửi câu trả lời');

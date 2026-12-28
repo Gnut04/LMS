@@ -27,11 +27,18 @@ import { Schema, model, Document, Types } from 'mongoose';
 
 export type LessonType = 'video' | 'document' | 'text' | 'article' | 'quiz' | 'assignment';
 
+export type LessonHlsStatus = 'none' | 'processing' | 'ready' | 'failed';
+
 export interface ILessonContent {
   // Video
   videoUrl?: string;
   videoProvider?: 'upload' | 'youtube' | 'vimeo';
   videoDuration?: number;       // in seconds
+  // Encrypted HLS (AES-128)
+  hlsUrl?: string | null;
+  hlsKeyEnc?: string | null;
+  hlsIvHex?: string | null;
+  hlsStatus?: LessonHlsStatus;
   // Document
   fileUrl?: string;
   fileName?: string;
@@ -67,6 +74,15 @@ const LessonContentSchema = new Schema<ILessonContent>(
     videoUrl: { type: String, default: null },
     videoProvider: { type: String, enum: ['upload', 'youtube', 'vimeo'], default: null },
     videoDuration: { type: Number, default: null },
+    // Encrypted HLS (AES-128)
+    hlsUrl: { type: String, default: null },
+    hlsKeyEnc: { type: String, default: null, select: false },
+    hlsIvHex: { type: String, default: null },
+    hlsStatus: {
+      type: String,
+      enum: ['none', 'processing', 'ready', 'failed'],
+      default: 'none',
+    },
     // Document
     fileUrl: { type: String, default: null },
     fileName: { type: String, default: null },

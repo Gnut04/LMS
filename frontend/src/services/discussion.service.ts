@@ -2,11 +2,12 @@ import apiClient from './api';
 
 export interface DiscussionUser {
   _id: string;
-  email: string;
+  email?: string;
   role: 'student' | 'instructor' | 'admin' | 'super_admin';
   profile?: {
     firstName?: string;
     lastName?: string;
+    avatar?: string;
   };
   avatar?: string;
 }

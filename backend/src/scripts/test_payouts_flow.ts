@@ -3,7 +3,7 @@
  *
  * Kiểm tra luồng doanh thu & rút tiền:
  * 1. Giảng viên có doanh số bán khóa học (Enrollments có price).
- * 2. Tính toán chính xác tỷ lệ 80% giảng viên - 20% phí nền tảng.
+ * 2. Tính toán chính xác tỷ lệ 95% giảng viên - 5% phí hạ tầng nền tảng.
  * 3. Giảng viên tạo yêu cầu rút tiền với thông tin ngân hàng.
  * 4. Admin xem danh sách và duyệt chuyển khoản.
  * 5. Số dư khả dụng cập nhật chính xác.
@@ -84,20 +84,20 @@ async function runPayoutsTest() {
     ]);
 
     // 4. Test phân tích doanh thu
-    console.log('📌 Test 1: Tính toán Tỷ lệ Doanh thu 80/20 & Số dư khả dụng');
+    console.log('📌 Test 1: Tính toán Tỷ lệ Doanh thu 95/5 & Số dư khả dụng');
     const analytics1 = await PayoutService.getInstructorRevenueAnalytics(instructor._id.toString());
     console.log(`   -> Tổng doanh số bán ra (Gross Sales): ${analytics1.totalGrossSales.toLocaleString('vi-VN')} đ`);
-    console.log(`   -> Doanh thu Giảng viên (80%): ${analytics1.totalInstructorEarned.toLocaleString('vi-VN')} đ`);
-    console.log(`   -> Phí hạ tầng sàn (20%): ${analytics1.totalPlatformFee.toLocaleString('vi-VN')} đ`);
+    console.log(`   -> Doanh thu Giảng viên (95%): ${analytics1.totalInstructorEarned.toLocaleString('vi-VN')} đ`);
+    console.log(`   -> Phí hạ tầng sàn (5%): ${analytics1.totalPlatformFee.toLocaleString('vi-VN')} đ`);
     console.log(`   -> Số dư khả dụng rút: ${analytics1.availableBalance.toLocaleString('vi-VN')} đ`);
 
     if (
       analytics1.totalGrossSales === 1000000 &&
-      analytics1.totalInstructorEarned === 800000 &&
-      analytics1.totalPlatformFee === 200000 &&
-      analytics1.availableBalance === 800000
+      analytics1.totalInstructorEarned === 950000 &&
+      analytics1.totalPlatformFee === 50000 &&
+      analytics1.availableBalance === 950000
     ) {
-      console.log('   ✅ PASS Test 1: Tính toán tỷ lệ chia sẻ 80/20 và số dư khả dụng hoàn toàn chính xác.\n');
+      console.log('   ✅ PASS Test 1: Tính toán tỷ lệ chia sẻ 95/5 và số dư khả dụng hoàn toàn chính xác.\n');
     } else {
       throw new Error('Test 1 FAILED: Số liệu phân chia doanh thu không khớp!');
     }

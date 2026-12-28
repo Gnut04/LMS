@@ -11,6 +11,7 @@ import { Enrollment } from '../enrollments/enrollment.model';
 import { NotificationService } from '../notifications/notification.service';
 import { PaymentFactory } from '../../services/payment/payment.factory';
 import { Errors } from '../../common/errors/AppError';
+import { calculateRevenueSplit } from '../../common/constants/revenue';
 import { logger } from '../../utils/logger';
 
 export class OrderService {
@@ -23,16 +24,25 @@ export class OrderService {
     paymentMethod: string = 'vietqr',
     clientRedirectUrl?: string
   ) {
+    if (!courseId || !mongoose.Types.ObjectId.isValid(courseId)) {
+      throw Errors.badRequest('Mã khóa học không hợp lệ.');
+    }
+
     const course = await Course.findById(courseId);
     if (!course || course.status !== 'published') {
       throw Errors.notFound('Khóa học không tồn tại hoặc chưa được xuất bản.');
     }
 
-    // Nếu khóa học miễn phí (0 đ) -> Tự động chuyển sang chiến lược 'free'
-    let selectedMethod = paymentMethod;
-    if (course.isFree || course.price === 0) {
-      selectedMethod = 'free';
+    const isFreeCourse = Boolean(course.isFree || course.price === 0);
+    const normalizedRequestedMethod = String(paymentMethod || 'vietqr').toLowerCase().trim();
+
+    // [AUD-P0-01] Chặn tuyệt đối dùng phương thức 'free' cho khóa học có phí
+    if (!isFreeCourse && normalizedRequestedMethod === 'free') {
+      throw Errors.badRequest('Khóa học có phí không thể sử dụng phương thức thanh toán miễn phí.');
     }
+
+    // Nếu khóa học miễn phí (0 đ) -> Tự động chuyển sang chiến lược 'free'
+    const selectedMethod = isFreeCourse ? 'free' : normalizedRequestedMethod;
 
     // Kiểm tra học viên đã sở hữu khóa học chưa (bao gồm cả đã hoàn thành 100%)
     const existingEnrollment = await Enrollment.findOne({
@@ -49,17 +59,40 @@ export class OrderService {
       };
     }
 
+    // Hết hạn các đơn pending quá 60 phút của user trước khi tạo/tái sử dụng đơn mới
+    await this.expireStalePendingOrders({ userId });
+
     // Lấy Gateway tương ứng từ Factory
     const gateway = PaymentFactory.getGateway(selectedMethod);
+    const expectedAmount = isFreeCourse ? 0 : course.price;
 
-    // Tạo đơn hàng ở trạng thái pending
-    const order = await Order.create({
-      userId,
-      courseId,
-      amount: selectedMethod === 'free' ? 0 : course.price,
-      status: 'pending',
-      paymentMethod: gateway.name,
-    });
+    let order = null;
+    if (!isFreeCourse && (gateway.name === 'vietqr' || gateway.name === 'vnpay')) {
+      // Tái sử dụng đơn pending còn hạn trùng (userId, courseId, paymentMethod, amount) để chống double-click
+      order = await Order.findOne({
+        userId,
+        courseId,
+        status: 'pending',
+        paymentMethod: gateway.name,
+        amount: expectedAmount,
+      }).sort({ createdAt: -1 });
+    } else if (!isFreeCourse && gateway.name === 'momo') {
+      // MoMo API v2 có thể từ chối trùng orderId -> hủy đơn pending MoMo cũ trước khi tạo đơn mới
+      await Order.updateMany(
+        { userId, courseId, status: 'pending', paymentMethod: 'momo' },
+        { $set: { status: 'cancelled' } }
+      );
+    }
+
+    if (!order) {
+      order = await Order.create({
+        userId,
+        courseId,
+        amount: expectedAmount,
+        status: 'pending',
+        paymentMethod: gateway.name,
+      });
+    }
 
     const cleanTitle = course.title.replace(/[^\w\s\u00C0-\u1EF9]/gi, '').slice(0, 50);
     const orderInfo = `LMS - Thanh toan: ${cleanTitle}`;
@@ -139,12 +172,31 @@ export class OrderService {
       return { success: false, message: 'Order not found' };
     }
 
+    // [AUD-P1-01] Ràng buộc chặt cổng thanh toán của đơn hàng phải khớp cổng gửi IPN
+    if (order.paymentMethod && order.paymentMethod !== gateway.name) {
+      logger.warn(
+        `[Payment IPN] Lệch cổng thanh toán cho đơn #${order.id}: đơn thuộc [${order.paymentMethod}], IPN từ [${gateway.name}]`
+      );
+      return { success: false, message: 'Payment gateway mismatch' };
+    }
+
+    // [AUD-P1-02] Tự động hủy đơn pending đã hết hạn 60 phút trước khi xét chốt đơn
+    if (order.status === 'pending') {
+      await this.expireStalePendingOrders({ orderId: order.id });
+      const refreshedOrder = await Order.findById(order.id);
+      if (refreshedOrder) {
+        order = refreshedOrder;
+      }
+    }
+
     if (ipnResult.isSuccess) {
       if (order.status === 'completed') {
         return { success: true, message: 'Đơn hàng đã được hoàn tất trước đó' };
       }
       if (order.status === 'cancelled' || order.status === 'refunded') {
-        logger.warn(`[Payment IPN] Đơn hàng #${order.id} đã bị hủy hoặc hoàn tiền trước đó (${order.status})`);
+        logger.warn(
+          `[Payment IPN] CẢNH BÁO ĐỐI SOÁT THỦ CÔNG: Nhận tín hiệu tiền thành công (Txn: ${ipnResult.transactionId}) cho đơn hàng #${order.id} đã ở trạng thái ${order.status}`
+        );
         return { success: false, message: 'Order already cancelled or refunded' };
       }
 
@@ -208,9 +260,45 @@ export class OrderService {
       throw Errors.badRequest('Thiếu thông tin mã đơn hàng.');
     }
 
-    const order = await Order.findById(returnResult.orderId).populate('courseId');
+    if (!mongoose.Types.ObjectId.isValid(returnResult.orderId)) {
+      throw Errors.badRequest('Mã đơn hàng không hợp lệ.');
+    }
+
+    await this.expireStalePendingOrders({ orderId: returnResult.orderId });
+
+    const order = await Order.findById(returnResult.orderId).populate('courseId', '_id title slug');
     if (!order) {
       throw Errors.notFound('Không tìm thấy thông tin đơn hàng.');
+    }
+
+    const buildSafePayload = (doc: any) => {
+      const courseDoc = doc?.courseId && typeof doc.courseId === 'object' ? doc.courseId : null;
+      return {
+        order: doc
+          ? {
+              _id: doc._id,
+              status: doc.status,
+              amount: doc.amount,
+              paymentMethod: doc.paymentMethod,
+            }
+          : null,
+        course: courseDoc
+          ? {
+              _id: courseDoc._id,
+              title: courseDoc.title,
+              slug: courseDoc.slug,
+            }
+          : null,
+      };
+    };
+
+    if (order.paymentMethod && order.paymentMethod !== gateway.name) {
+      const safe = buildSafePayload(order);
+      return {
+        success: false,
+        ...safe,
+        message: 'Payment gateway mismatch',
+      };
     }
 
     // Chỉ gateway có chữ ký cryptographic trên Return URL (như VNPay) mới được phép cập nhật trạng thái đơn hàng pending
@@ -243,13 +331,13 @@ export class OrderService {
       await order.save();
     }
 
-    const reloadedOrder = await Order.findById(returnResult.orderId).populate('courseId');
+    const reloadedOrder = await Order.findById(returnResult.orderId).populate('courseId', '_id title slug');
     const isOrderCompleted = reloadedOrder?.status === 'completed';
+    const safe = buildSafePayload(reloadedOrder);
 
     return {
       success: supportsVerifiedReturn ? (returnResult.isSuccess && isOrderCompleted) : isOrderCompleted,
-      order: reloadedOrder,
-      course: reloadedOrder?.courseId,
+      ...safe,
       message: supportsVerifiedReturn
         ? (isOrderCompleted ? returnResult.message : 'Giao dịch chưa được xác nhận hoàn tất.')
         : (isOrderCompleted ? returnResult.message : 'Đơn hàng đang chờ xác nhận thanh toán từ hệ thống.'),
@@ -339,7 +427,10 @@ export class OrderService {
         });
 
         // Thông báo cho Giảng viên
-        const instructorEarned = course.isFree || order.amount === 0 ? 0 : Math.floor(order.amount * 0.8);
+        const instructorEarned =
+          course.isFree || order.amount === 0
+            ? 0
+            : calculateRevenueSplit(order.amount).instructorEarned;
         await NotificationService.createNotification({
           userId: course.instructorId.toString(),
           title: 'Học viên mới tham gia khóa học!',

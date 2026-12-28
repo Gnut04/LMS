@@ -193,8 +193,9 @@ describe('Unit: Error Handling & Ownership Middlewares', () => {
     await isEnrolled({ params: { id: 'l1' } } as any, res404, jest.fn());
     expect(res404.status).toHaveBeenCalledWith(404);
 
-    // Preview lesson -> bypass without user
+    // Preview lesson on published course -> bypass without user
     jest.spyOn(Lesson, 'findById').mockResolvedValueOnce({ _id: 'l1', courseId: 'c1', isPreview: true } as any);
+    jest.spyOn(Course, 'findById').mockResolvedValueOnce({ _id: 'c1', status: 'published' } as any);
     const nextPreview = jest.fn();
     await isEnrolled({ params: { id: 'l1' } } as any, createMockRes(), nextPreview);
     expect(nextPreview).toHaveBeenCalledTimes(1);

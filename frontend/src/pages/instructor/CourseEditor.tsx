@@ -61,6 +61,7 @@ interface DraftLesson {
     fileSize?: number;
     fileType?: string;
     duration?: number;
+    videoProvider?: 'upload' | 'youtube';
   };
   isPreview?: boolean;
   quizQuestions?: QuizQuestionItem[];
@@ -88,10 +89,13 @@ interface DraftSection {
 export function CourseEditor() {
   const { id } = useParams<{ id: string }>();
   const isNew = id === 'new' || !id;
+  const routeKey = id || '__new__';
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
+  const loadedCourseKeyRef = useRef<string | null>(null);
+  const loadedSyllabusKeyRef = useRef<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'info' | 'curriculum'>('info');
 
@@ -209,14 +213,54 @@ export function CourseEditor() {
     },
   ]);
 
-  // Auth Guard
+  const isAnyFileUploading = isThumbnailUploading || isVideoUploading || isDocUploading;
+  const isAuthReady = !isAuthInitializing && isAuthenticated && Boolean(accessToken);
+
+  // Reset toàn bộ form & curriculum draft mỗi khi đổi khóa học trên URL (:id <-> /new)
   useEffect(() => {
+    videoUploadAbortRef.current?.abort();
+    videoUploadAbortRef.current = null;
+    revokeVideoBlob();
+    loadedCourseKeyRef.current = null;
+    loadedSyllabusKeyRef.current = null;
+
+    setTitle('');
+    setSlug('');
+    setShortDescription('');
+    setDescription('');
+    setCategoryId('');
+    setLevel('all_levels');
+    setPrice(0);
+    setIsFree(true);
+    setThumbnail('');
+    setCurriculumDraft([]);
+    setDeletedSectionIds([]);
+    setDeletedLessonIds([]);
+    setHasCurriculumChanges(false);
+    setHasOrderChanges(false);
+    setIsAddingSection(false);
+    setNewSectionTitle('');
+    setEditingSectionId(null);
+    setEditingSectionTitle('');
+    setActiveSectionIdForLesson(null);
+    setEditingLessonId(null);
+    setSignedPreviewUrl('');
+    setVideoDuration(undefined);
+    setEditorConfirm(null);
+    if (routeKey === '__new__') {
+      setActiveTab('info');
+    }
+  }, [routeKey]);
+
+  // Auth Guard (chờ khôi phục phiên F5 hoàn tất trước khi kiểm tra)
+  useEffect(() => {
+    if (isAuthInitializing) return;
     if (!isAuthenticated) {
       navigate('/login');
     } else if (user?.role !== 'instructor' && user?.role !== 'admin' && (user?.role as string) !== 'super_admin') {
       navigate('/');
     }
-  }, [isAuthenticated, user, navigate]);
+  }, [isAuthInitializing, isAuthenticated, user, navigate]);
 
   // Lấy danh mục
   const { data: categoriesData } = useQuery({
@@ -229,7 +273,7 @@ export function CourseEditor() {
   const { data: courseDataRes, isLoading: isLoadingCourse, refetch: refetchCourse } = useQuery({
     queryKey: ['course-edit', id],
     queryFn: () => courseService.getCourseDetails(id!),
-    enabled: !isNew && !!id,
+    enabled: !isNew && !!id && isAuthReady,
   });
 
   const courseData = (courseDataRes as any)?.data;
@@ -240,12 +284,12 @@ export function CourseEditor() {
   const { data: syllabusData } = useQuery({
     queryKey: ['course-syllabus-edit', realCourseId],
     queryFn: () => sectionService.getSectionsByCourse(realCourseId!),
-    enabled: !isNew && !!realCourseId,
+    enabled: !isNew && !!realCourseId && isAuthReady,
   });
 
-  // Khi tải xong thông tin khóa học từ server $\to$ điền vào form state
+  // Khi tải xong thông tin khóa học từ server -> điền vào form state theo đúng routeKey
   useEffect(() => {
-    if (courseData) {
+    if (!isNew && courseData && loadedCourseKeyRef.current !== routeKey) {
       setTitle(courseData.title || '');
       setSlug(courseData.slug || '');
       setShortDescription(courseData.shortDescription || '');
@@ -255,17 +299,19 @@ export function CourseEditor() {
       setPrice(courseData.price || 0);
       setIsFree(courseData.price === 0 || courseData.isFree === true);
       setThumbnail(courseData.thumbnail || courseData.thumbnailUrl || '');
+      loadedCourseKeyRef.current = routeKey;
     }
-  }, [courseData]);
+  }, [isNew, courseData, routeKey]);
 
-  // Khi tải xong syllabus từ server $\to$ khởi tạo curriculumDraft
+  // Khi tải xong syllabus từ server -> khởi tạo curriculumDraft (kể cả khi khóa học có 0 chương)
   useEffect(() => {
-    const rawSyllabus = (syllabusData as any)?.data;
-    const serverSections: any[] = Array.isArray(rawSyllabus) ? rawSyllabus : (rawSyllabus?.sections || []);
-    if (serverSections.length > 0 && curriculumDraft.length === 0 && !hasCurriculumChanges) {
+    if (!isNew && syllabusData !== undefined && loadedSyllabusKeyRef.current !== routeKey && !hasCurriculumChanges) {
+      const rawSyllabus = (syllabusData as any)?.data;
+      const serverSections: any[] = Array.isArray(rawSyllabus) ? rawSyllabus : (rawSyllabus?.sections || []);
       setCurriculumDraft(JSON.parse(JSON.stringify(serverSections)));
+      loadedSyllabusKeyRef.current = routeKey;
     }
-  }, [syllabusData, curriculumDraft.length, hasCurriculumChanges]);
+  }, [isNew, syllabusData, routeKey, hasCurriculumChanges]);
 
   // Nhận diện tab từ search query
   useEffect(() => {
@@ -608,6 +654,7 @@ export function CourseEditor() {
       isPreview: lessonType === 'quiz' ? false : lessonIsPreview,
       content: {
         videoUrl: lessonType === 'video' ? videoUrl : undefined,
+        videoProvider: lessonType === 'video' ? (videoSourceType === 'upload' ? 'upload' : 'youtube') : undefined,
         videoDuration: lessonType === 'video' ? videoDuration : undefined,
         text: isReadingLesson ? articleText : undefined,
         fileUrl: isReadingLesson ? (docSourceType === 'file' ? docFileUrl : undefined) : undefined,
@@ -858,6 +905,7 @@ export function CourseEditor() {
           const rawFresh = freshSyllabusRes?.data ?? freshSyllabusRes;
           const freshSections = Array.isArray(rawFresh) ? rawFresh : (rawFresh?.sections || []);
           setCurriculumDraft(JSON.parse(JSON.stringify(freshSections)));
+          loadedSyllabusKeyRef.current = routeKey;
         } catch {
           // Fallback: invalidateQueries bên dưới sẽ đồng bộ lại cache
         }
@@ -866,6 +914,10 @@ export function CourseEditor() {
       queryClient.invalidateQueries({ queryKey: ['instructor-courses'] });
       queryClient.invalidateQueries({ queryKey: ['course-edit'] });
       queryClient.invalidateQueries({ queryKey: ['course-syllabus-edit'] });
+      queryClient.invalidateQueries({ queryKey: ['course'] });
+      queryClient.invalidateQueries({ queryKey: ['course-syllabus'] });
+      queryClient.invalidateQueries({ queryKey: ['player-course'] });
+      queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
       queryClient.invalidateQueries({ queryKey: ['explore-courses'] });
       queryClient.invalidateQueries({ queryKey: ['publishedCourses'] });
 
@@ -939,6 +991,30 @@ export function CourseEditor() {
       toast.error(parseErrorMessage(err) || 'Không thể hạ nháp khóa học');
     },
   });
+
+  const handleSaveAllClick = () => {
+    if (isAnyFileUploading) {
+      toast.warning('Vui lòng chờ quá trình tải tệp lên hoàn tất trước khi lưu thay đổi.');
+      return;
+    }
+
+    if (!isNew && courseData?.status === 'published') {
+      setEditorConfirm({
+        title: 'Xác nhận lưu cập nhật khóa học đang xuất bản',
+        description:
+          'Khóa học đang ở trạng thái Đã xuất bản. Sau khi lưu cập nhật nội dung, khóa học sẽ chuyển về Bản nháp để bạn gửi Ban Quản trị phê duyệt lại (học viên đã ghi danh vẫn học bình thường).',
+        confirmLabel: 'Lưu & Chuyển về Bản nháp',
+        variant: 'warning',
+        onConfirm: () => {
+          setEditorConfirm(null);
+          saveAllMutation.mutate();
+        },
+      });
+      return;
+    }
+
+    saveAllMutation.mutate();
+  };
 
   const handleUnpublishClick = () => {
     setEditorConfirm({
@@ -1075,12 +1151,18 @@ export function CourseEditor() {
 
             <Button
               size="sm"
-              onClick={() => saveAllMutation.mutate()}
-              disabled={saveAllMutation.isPending || !title.trim()}
+              onClick={handleSaveAllClick}
+              disabled={saveAllMutation.isPending || isAnyFileUploading || !title.trim()}
               className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold shadow-md text-xs h-8 px-3.5"
             >
               <Save className="w-3.5 h-3.5 mr-1" />
-              {saveAllMutation.isPending ? 'Đang lưu...' : isNew ? 'Tạo khóa học' : 'Lưu thay đổi'}
+              {saveAllMutation.isPending
+                ? 'Đang lưu...'
+                : isAnyFileUploading
+                ? 'Đang tải tệp...'
+                : isNew
+                ? 'Tạo khóa học'
+                : 'Lưu thay đổi'}
             </Button>
           </div>
         </div>
@@ -1300,12 +1382,18 @@ export function CourseEditor() {
                 Hủy
               </Button>
               <Button
-                onClick={() => saveAllMutation.mutate()}
-                disabled={saveAllMutation.isPending || !title.trim()}
+                onClick={handleSaveAllClick}
+                disabled={saveAllMutation.isPending || isAnyFileUploading || !title.trim()}
                 className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold px-6 shadow-sm"
               >
                 <Save className="w-4 h-4 mr-1.5" />
-                {saveAllMutation.isPending ? 'Đang lưu...' : isNew ? 'Tiếp tục: Tạo chương trình học' : 'Lưu thay đổi'}
+                {saveAllMutation.isPending
+                  ? 'Đang lưu...'
+                  : isAnyFileUploading
+                  ? 'Đang tải tệp...'
+                  : isNew
+                  ? 'Tiếp tục: Tạo chương trình học'
+                  : 'Lưu thay đổi'}
               </Button>
             </div>
           </div>
@@ -2102,10 +2190,14 @@ export function CourseEditor() {
                             <Button
                               size="sm"
                               onClick={handleDraftSaveLesson}
-                              disabled={!lessonTitle.trim()}
+                              disabled={!lessonTitle.trim() || isAnyFileUploading}
                               className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold"
                             >
-                              {editingLessonId ? 'Cập nhật bài học' : 'Thêm bài học'}
+                              {isAnyFileUploading
+                                ? 'Đang tải tệp...'
+                                : editingLessonId
+                                ? 'Cập nhật bài học'
+                                : 'Thêm bài học'}
                             </Button>
                             <Button
                               variant="ghost"

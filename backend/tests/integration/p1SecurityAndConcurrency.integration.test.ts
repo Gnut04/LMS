@@ -75,6 +75,137 @@ describe('Integration: P1 Security & Concurrency (SEC-02..05, PAY-04)', () => {
     expect(blocked.body.error?.code).toBe('AUTH_RATE_LIMIT_EXCEEDED');
   });
 
+  it('[SEC-02B] should isolate Lane 1 (Media) and Lane 2 (Webhooks) from Lane 3 (General REST API)', async () => {
+    const sharedIp = '198.51.100.101';
+
+    // 1. Gửi 6 request GET /api/v1/media/... với ngưỡng test=5: 5 lần đầu đi qua limiter, lần 6 bị chặn bởi MEDIA_RATE_LIMIT_EXCEEDED
+    for (let i = 0; i < 5; i++) {
+      const mediaRes = await request(app)
+        .get(`/api/v1/media/images/non-existent-${i}.png`)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-max', '5')
+        .set('X-Forwarded-For', sharedIp);
+      expect(mediaRes.status).not.toBe(429);
+    }
+
+    const mediaBlocked = await request(app)
+      .get('/api/v1/media/images/non-existent-overflow.png')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('x-rate-limit-test-max', '5')
+      .set('X-Forwarded-For', sharedIp);
+    expect(mediaBlocked.status).toBe(429);
+    expect(mediaBlocked.body.error?.code).toBe('MEDIA_RATE_LIMIT_EXCEEDED');
+
+    // 2. Gửi 6 request POST /api/v1/orders/ipn/vietqr trên cùng IP: không tiêu hao quota của General REST API
+    for (let i = 0; i < 5; i++) {
+      const ipnRes = await request(app)
+        .post('/api/v1/orders/ipn/vietqr')
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-max', '5')
+        .set('X-Forwarded-For', sharedIp)
+        .send({});
+      expect(ipnRes.status).not.toBe(429);
+    }
+
+    const ipnBlocked = await request(app)
+      .post('/api/v1/orders/ipn/vietqr')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('x-rate-limit-test-max', '5')
+      .set('X-Forwarded-For', sharedIp)
+      .send({});
+    expect(ipnBlocked.status).toBe(429);
+    expect(ipnBlocked.body.error?.code).toBe('WEBHOOK_RATE_LIMIT_EXCEEDED');
+
+    // 3. CORS preflight OPTIONS cũng không được trừ quota của General REST API
+    await request(app)
+      .options('/api/v1/courses')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('x-rate-limit-test-max', '5')
+      .set('X-Forwarded-For', sharedIp);
+
+    // 4. General REST API (GET /api/v1/courses) trên cùng IP vẫn còn nguyên 5/5 lượt 200 OK
+    for (let i = 0; i < 5; i++) {
+      const apiRes = await request(app)
+        .get('/api/v1/courses')
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-max', '5')
+        .set('X-Forwarded-For', sharedIp);
+      expect(apiRes.status).toBe(200);
+    }
+
+    // Lần thứ 6 trên General REST API bị chặn 429 RATE_LIMIT_EXCEEDED kèm chuẩn RateLimit / Retry-After headers
+    const apiBlocked = await request(app)
+      .get('/api/v1/courses')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('x-rate-limit-test-max', '5')
+      .set('X-Forwarded-For', sharedIp);
+    expect(apiBlocked.status).toBe(429);
+    expect(apiBlocked.body.error?.code).toBe('RATE_LIMIT_EXCEEDED');
+    expect(
+      Boolean(apiBlocked.headers['ratelimit'] || apiBlocked.headers['retry-after'])
+    ).toBe(true);
+  });
+
+  it('[SEC-02C] should not deduct login rate-limit quota on successful logins (skipSuccessfulRequests), while still blocking brute-force failures', async () => {
+    const loginIp = '198.51.100.103';
+    const password = 'Password123';
+    const passwordHash = await hashPassword(password);
+
+    await User.create({
+      email: 'login.rate@test.com',
+      passwordHash,
+      role: 'student',
+      status: 'active',
+      emailVerified: true,
+      profile: { firstName: 'Login', lastName: 'Tester' },
+    });
+
+    // 1. Đăng nhập ĐÚNG mật khẩu 12 lần liên tiếp (> ngưỡng 8 account & 10 IP): tất cả đều 200 OK
+    for (let i = 0; i < 12; i++) {
+      const okRes = await request(app)
+        .post('/api/v1/auth/login')
+        .set('x-enable-rate-limit-test', 'true')
+        .set('X-Forwarded-For', loginIp)
+        .send({ email: 'login.rate@test.com', password });
+      expect(okRes.status).toBe(200);
+    }
+
+    // 2. Đăng nhập SAI mật khẩu 8 lần liên tiếp cho cùng tài khoản -> trả 400/403 (khóa tạm sau 5 lần sai), lần thứ 9 bị chặn 429 AUTH_ACCOUNT_RATE_LIMIT_EXCEEDED
+    for (let i = 0; i < 8; i++) {
+      const failRes = await request(app)
+        .post('/api/v1/auth/login')
+        .set('x-enable-rate-limit-test', 'true')
+        .set('X-Forwarded-For', loginIp)
+        .send({ email: 'login.rate@test.com', password: 'WrongPassword999' });
+      expect([400, 403]).toContain(failRes.status);
+    }
+
+    // Lần thứ 9: loginIpRateLimiter tăng lên 9/10, loginAccountRateLimiter chạm 9/8 -> chặn 429 AUTH_ACCOUNT_RATE_LIMIT_EXCEEDED
+    const accountBlocked = await request(app)
+      .post('/api/v1/auth/login')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('X-Forwarded-For', loginIp)
+      .send({ email: 'login.rate@test.com', password: 'WrongPassword999' });
+    expect(accountBlocked.status).toBe(429);
+    expect(accountBlocked.body.error?.code).toBe('AUTH_ACCOUNT_RATE_LIMIT_EXCEEDED');
+
+    // 3. Đổi sang email mới lần thứ 10 trên cùng IP -> trả 400 (loginIpRateLimiter đạt 10/10), lần thứ 11 bị chặn 429 AUTH_RATE_LIMIT_EXCEEDED
+    const tenthIpAttempt = await request(app)
+      .post('/api/v1/auth/login')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('X-Forwarded-For', loginIp)
+      .send({ email: 'other.0@test.com', password: 'WrongPassword999' });
+    expect(tenthIpAttempt.status).toBe(400);
+
+    const ipBlocked = await request(app)
+      .post('/api/v1/auth/login')
+      .set('x-enable-rate-limit-test', 'true')
+      .set('X-Forwarded-For', loginIp)
+      .send({ email: 'other.overflow@test.com', password: 'WrongPassword999' });
+    expect(ipBlocked.status).toBe(429);
+    expect(ipBlocked.body.error?.code).toBe('AUTH_RATE_LIMIT_EXCEEDED');
+  });
+
   it('[SEC-03] should invalidate OTP after 5 failed attempts even under concurrent verification requests', async () => {
     await request(app).post('/api/v1/auth/register').send({
       email: 'otp.brute@test.com',
@@ -246,7 +377,7 @@ describe('Integration: P1 Security & Concurrency (SEC-02..05, PAY-04)', () => {
       price: 1000000,
       status: 'published',
     });
-    // 80% of 1,000,000 = 800,000 availableBalance
+    // 95% of 1,000,000 = 950,000 availableBalance
     await Enrollment.create({ userId: student._id, courseId: course._id, price: 1000000, status: 'active' });
 
     const instTok = (await request(app).post('/api/v1/auth/login').send({ email: 'inst.pay04@test.com', password })).body.accessToken as string;
@@ -254,13 +385,13 @@ describe('Integration: P1 Security & Concurrency (SEC-02..05, PAY-04)', () => {
 
     const bankInfo = { bankName: 'MB Bank', accountNumber: '0363556904', accountHolderName: 'INST P04' };
 
-    // 1. Fire 5 concurrent payout requests of 800,000 VND -> ONLY 1 must succeed!
+    // 1. Fire 5 concurrent payout requests of 950,000 VND -> ONLY 1 must succeed!
     const concurrentReqs = await Promise.all(
       Array.from({ length: 5 }, () =>
         request(app)
           .post('/api/v1/payouts/instructor/request')
           .set('Authorization', `Bearer ${instTok}`)
-          .send({ amount: 800000, bankInfo })
+          .send({ amount: 950000, bankInfo })
       )
     );
 
@@ -271,7 +402,7 @@ describe('Integration: P1 Security & Concurrency (SEC-02..05, PAY-04)', () => {
 
     const createdPayouts = await Payout.find({ instructorId: instructor._id }).lean();
     expect(createdPayouts).toHaveLength(1);
-    expect(createdPayouts[0].amount).toBe(800000);
+    expect(createdPayouts[0].amount).toBe(950000);
 
     // 2. Concurrent admin reject & complete on same payout -> ONLY 1 succeeds, balance released ONCE
     const payoutId = createdPayouts[0]._id.toString();

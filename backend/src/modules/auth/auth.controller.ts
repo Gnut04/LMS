@@ -6,7 +6,7 @@ import { Request, Response, NextFunction } from 'express';
 import { AuthService } from './auth.service';
 import { User } from '../users/user.model';
 import { generateAccessToken } from '../../utils/jwt';
-import { Errors } from '../../common/errors/AppError';
+import { AppError, Errors } from '../../common/errors/AppError';
 import { env } from '../../config/env';
 
 function isAllowedClientOrigin(origin: string): boolean {
@@ -239,7 +239,14 @@ export class AuthController {
         throw Errors.unauthorized('User not found');
       }
       if (user.status === 'banned') {
-        throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+        throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+      }
+      if (user.deletedAt != null || user.status !== 'active') {
+        throw new AppError(
+          'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
+          403,
+          'ACCOUNT_INACTIVE'
+        );
       }
 
       const accessToken = generateAccessToken({
@@ -285,12 +292,17 @@ export class AuthController {
         accessToken: result.accessToken,
       });
     } catch (error: any) {
-      AuthController.clearTokenCookie(res);
-      res.status(401).json({
-        success: false,
-        error: error?.message || 'Session expired, please login again',
-        code: 'SESSION_EXPIRED',
-      });
+      // Chỉ xóa cookie khi phiên thực sự không hợp lệ / bị khóa (401/403); giữ nguyên cookie khi lỗi 5xx/DB tạm thời
+      if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403)) {
+        AuthController.clearTokenCookie(res);
+        res.status(error.statusCode).json({
+          success: false,
+          error: error.message || 'Session expired, please login again',
+          code: error.code || 'SESSION_EXPIRED',
+        });
+        return;
+      }
+      next(error);
     }
   }
 

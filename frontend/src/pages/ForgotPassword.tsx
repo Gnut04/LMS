@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { authService } from '@/services/auth.service';
 import { parseErrorMessage } from '@/services/api';
+import { isValidPasswordPolicy, PASSWORD_POLICY_MESSAGE } from '@/lib/passwordPolicy';
 import { toast } from '@/store/toast.store';
 
 export function ForgotPassword() {
@@ -124,8 +125,8 @@ export function ForgotPassword() {
       toast.warning('Vui lòng nhập đủ 6 chữ số mã OTP.');
       return;
     }
-    if (!newPassword || newPassword.length < 6) {
-      toast.warning('Mật khẩu mới phải có tối thiểu 6 ký tự.');
+    if (!isValidPasswordPolicy(newPassword)) {
+      toast.warning(PASSWORD_POLICY_MESSAGE);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -223,7 +224,7 @@ export function ForgotPassword() {
                     type={showPassword ? 'text' : 'password'}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Tối thiểu 6 ký tự"
+                    placeholder="Ít nhất 6 ký tự, gồm chữ và số"
                     className="bg-white border-slate-200 text-slate-900 rounded-xl h-10 pr-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                     required
                   />

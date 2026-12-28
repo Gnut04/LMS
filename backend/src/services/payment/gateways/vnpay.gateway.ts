@@ -15,14 +15,31 @@ import {
 } from '../payment.interface';
 import { logger } from '../../../utils/logger';
 
+function timingSafeEqualHex(provided: unknown, expectedHex: string): boolean {
+  if (typeof provided !== 'string') return false;
+  const a = provided.trim().toLowerCase();
+  const b = expectedHex.trim().toLowerCase();
+  if (!a || a.length !== b.length) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export class VnpayGateway implements IPaymentGateway {
   readonly name = 'vnpay';
 
   private get tmnCode(): string {
+    if (process.env.NODE_ENV === 'production') {
+      return (process.env.VNPAY_TMN_CODE || '').trim();
+    }
     return process.env.VNPAY_TMN_CODE || 'CGXZPL01';
   }
 
   private get hashSecret(): string {
+    if (process.env.NODE_ENV === 'production') {
+      return (process.env.VNPAY_HASH_SECRET || '').trim();
+    }
     return process.env.VNPAY_HASH_SECRET || 'XNBCJFAKAZQSGTARRLQCHVZWCIOXNGAF';
   }
 
@@ -69,6 +86,10 @@ export class VnpayGateway implements IPaymentGateway {
    * Tạo giao dịch thanh toán VNPay
    */
   async createPayment(params: PaymentRequest): Promise<PaymentResult> {
+    if (!this.tmnCode || !this.hashSecret) {
+      throw new Error('Cấu hình VNPAY_TMN_CODE hoặc VNPAY_HASH_SECRET chưa được thiết lập trên Production.');
+    }
+
     const {
       orderId,
       amount,
@@ -127,6 +148,19 @@ export class VnpayGateway implements IPaymentGateway {
    */
   async verifyIpn(body: any): Promise<IpnVerificationResult> {
     try {
+      if (!this.hashSecret) {
+        logger.error('[VnpayGateway] VNPAY_HASH_SECRET chưa được cấu hình trên Production — từ chối IPN');
+        return {
+          isValid: false,
+          isSuccess: false,
+          orderId: body?.vnp_TxnRef || '',
+          transactionId: '',
+          amount: 0,
+          message: 'VNPay secret is not configured',
+          raw: body,
+        };
+      }
+
       const vnpParams = { ...body };
       const secureHash = vnpParams['vnp_SecureHash'];
       delete vnpParams['vnp_SecureHash'];
@@ -143,7 +177,7 @@ export class VnpayGateway implements IPaymentGateway {
       const hmac = crypto.createHmac('sha512', this.hashSecret);
       const signed = hmac.update(Buffer.from(signData, 'utf-8')).digest('hex');
 
-      const isValid = secureHash === signed;
+      const isValid = timingSafeEqualHex(secureHash, signed);
       const responseCode = body['vnp_ResponseCode'];
       const isSuccess = isValid && responseCode === '00';
 
@@ -179,6 +213,15 @@ export class VnpayGateway implements IPaymentGateway {
    */
   async verifyReturn(query: any): Promise<ReturnVerificationResult> {
     try {
+      if (!this.hashSecret) {
+        return {
+          isSuccess: false,
+          orderId: query?.vnp_TxnRef || '',
+          message: 'VNPay secret is not configured',
+          raw: query,
+        };
+      }
+
       const vnpParams = { ...query };
       const secureHash = vnpParams['vnp_SecureHash'];
       delete vnpParams['vnp_SecureHash'];
@@ -195,7 +238,7 @@ export class VnpayGateway implements IPaymentGateway {
       const hmac = crypto.createHmac('sha512', this.hashSecret);
       const signed = hmac.update(Buffer.from(signData, 'utf-8')).digest('hex');
 
-      const isValid = secureHash === signed;
+      const isValid = timingSafeEqualHex(secureHash, signed);
       const responseCode = query['vnp_ResponseCode'];
       const isSuccess = isValid && responseCode === '00';
 

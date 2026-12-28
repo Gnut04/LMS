@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, memo } from 'react';
 import type Hls from 'hls.js';
 import { sectionService } from '@/services/section.service';
+import { parseErrorMessage, extractErrorCode, extractRetryAfterSeconds } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
 import { Maximize2, Minimize2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -16,6 +17,13 @@ interface ProtectedVideoPlayerProps {
   onProgressUpdate?: (currentTime: number, duration: number) => void;
   onEnded?: () => void;
 }
+
+const NON_RETRYABLE_MEDIA_CODES = new Set([
+  'MEDIA_SESSION_REVOKED',
+  'MEDIA_DEVICE_MISMATCH',
+  'MEDIA_CROSS_SITE_BLOCKED',
+  'ACCOUNT_BANNED',
+]);
 
 // 9 vị trí an toàn nằm gọn trong vùng hiển thị của video (không bao giờ tràn ra ngoài)
 const WATERMARK_POSITIONS: Array<{ top: string; left: string }> = [
@@ -37,10 +45,54 @@ function formatClock(date: Date): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+/**
+ * Tách riêng lớp phủ Watermark đồng hồ để setInterval(1000) không gây re-render thẻ <video>
+ */
+const VideoWatermarkOverlay = memo(({ watermarkIdentity }: { watermarkIdentity: string }) => {
+  const [posIndex, setPosIndex] = useState<number>(0);
+  const [clockText, setClockText] = useState<string>(() => formatClock(new Date()));
+
+  useEffect(() => {
+    const clockInterval = window.setInterval(() => {
+      setClockText(formatClock(new Date()));
+    }, 1000);
+    return () => window.clearInterval(clockInterval);
+  }, []);
+
+  useEffect(() => {
+    const moveInterval = window.setInterval(() => {
+      setPosIndex((prev) => {
+        let next = Math.floor(Math.random() * WATERMARK_POSITIONS.length);
+        if (next === prev) {
+          next = (prev + 1) % WATERMARK_POSITIONS.length;
+        }
+        return next;
+      });
+    }, 8000);
+    return () => window.clearInterval(moveInterval);
+  }, []);
+
+  const currentPos = WATERMARK_POSITIONS[posIndex] || WATERMARK_POSITIONS[0];
+
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        top: currentPos.top,
+        left: currentPos.left,
+        transition: 'top 1.2s ease-in-out, left 1.2s ease-in-out',
+      }}
+      className="pointer-events-none select-none absolute z-20 px-2.5 py-1 rounded-md bg-slate-950/30 text-white/35 font-mono text-[11px] sm:text-xs tracking-wide whitespace-nowrap drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
+    >
+      {watermarkIdentity} | {clockText}
+    </div>
+  );
+});
+VideoWatermarkOverlay.displayName = 'VideoWatermarkOverlay';
+
 export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   lessonId,
   lessonTitle,
-  fallbackVideoUrl,
   poster,
   userEmail,
   userId,
@@ -60,6 +112,9 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   const lastSaveTimestampRef = useRef<number>(0);
   const refreshTimerRef = useRef<number | null>(null);
   const retryCountRef = useRef<number>(0);
+  const requestSeqRef = useRef<number>(0);
+  const activeLessonIdRef = useRef<string>(lessonId);
+  const nonRetryableErrorRef = useRef<boolean>(false);
 
   const [streamUrl, setStreamUrl] = useState<string>('');
   const [streamType, setStreamType] = useState<'hls' | 'video' | 'external'>('video');
@@ -67,43 +122,34 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // State cho Dynamic Watermark
-  const [posIndex, setPosIndex] = useState<number>(0);
-  const [clockText, setClockText] = useState<string>(() => formatClock(new Date()));
-
   const shortUserId = userId ? userId.slice(-6) : 'guest';
   const watermarkIdentity = `${userEmail || 'guest@lms.edu.vn'} | ID: ${shortUserId}`;
 
-  // 1. Đồng hồ thời gian thực trên Watermark (mỗi 1 giây)
+  // 1. Reset sạch state & hủy timer cũ ngay khi đổi bài học (chống race condition phát nhầm bài cũ)
   useEffect(() => {
-    const clockInterval = window.setInterval(() => {
-      setClockText(formatClock(new Date()));
-    }, 1000);
-    return () => window.clearInterval(clockInterval);
-  }, []);
+    activeLessonIdRef.current = lessonId;
+    requestSeqRef.current += 1;
+    nonRetryableErrorRef.current = false;
+    retryCountRef.current = 0;
 
-  // 2. Tự động đổi vị trí Watermark ngẫu nhiên mỗi 8 giây
-  useEffect(() => {
-    const moveInterval = window.setInterval(() => {
-      setPosIndex((prev) => {
-        let next = Math.floor(Math.random() * WATERMARK_POSITIONS.length);
-        if (next === prev) {
-          next = (prev + 1) % WATERMARK_POSITIONS.length;
-        }
-        return next;
-      });
-    }, 8000);
-    return () => window.clearInterval(moveInterval);
-  }, []);
+    if (refreshTimerRef.current) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
 
-  // 3. Cập nhật initialPosition khi đổi bài học
+    setStreamUrl('');
+    setStreamError(null);
+    setIsLoadingStream(true);
+  }, [lessonId]);
+
+  // 2. Cập nhật initialPosition khi đổi bài học
   useEffect(() => {
     hasRestoredInitialRef.current = false;
     resumeTimeRef.current = initialPosition > 0 ? initialPosition : 0;
     lastSavedTimeRef.current = initialPosition > 0 ? initialPosition : 0;
   }, [lessonId, initialPosition]);
 
-  // 4. Hàm lưu tiến trình xem có throttle
+  // 3. Hàm lưu tiến trình xem có throttle
   const saveProgressSafely = useCallback(
     (force = false) => {
       const video = videoRef.current;
@@ -126,10 +172,13 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     [onProgressUpdate]
   );
 
-  // 5. Lấy hoặc làm mới Signed Stream URL (15 phút) từ Backend
+  // 4. Lấy hoặc làm mới Signed Stream URL (15 phút) từ Backend (kèm chống race condition)
   const fetchSignedStream = useCallback(
     async (preserveCurrentPosition = false) => {
-      if (!lessonId) return;
+      const targetLessonId = lessonId;
+      if (!targetLessonId) return;
+
+      const seq = ++requestSeqRef.current;
 
       if (preserveCurrentPosition && videoRef.current && videoRef.current.currentTime > 0) {
         resumeTimeRef.current = videoRef.current.currentTime;
@@ -141,12 +190,18 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
       setStreamError(null);
 
       try {
-        const res = await sectionService.getLessonStreamInfo(lessonId);
+        const res = await sectionService.getLessonStreamInfo(targetLessonId);
+        // Bỏ qua nếu người dùng đã chuyển sang bài học khác hoặc có request mới hơn
+        if (seq !== requestSeqRef.current || activeLessonIdRef.current !== targetLessonId) {
+          return;
+        }
+
         const info = res?.data;
         if (!info || !info.streamUrl) {
           throw new Error('Không nhận được đường dẫn phát hợp lệ');
         }
 
+        nonRetryableErrorRef.current = false;
         setStreamUrl(info.streamUrl);
         setStreamType(info.streamType);
         retryCountRef.current = 0;
@@ -158,16 +213,34 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
         const timeUntilExpiryMs = info.expiresAt - Date.now();
         const refreshDelayMs = Math.max(60 * 1000, timeUntilExpiryMs - 90 * 1000);
         refreshTimerRef.current = window.setTimeout(() => {
-          fetchSignedStream(true);
+          if (activeLessonIdRef.current === targetLessonId) {
+            fetchSignedStream(true);
+          }
         }, refreshDelayMs);
       } catch (err: any) {
+        if (seq !== requestSeqRef.current || activeLessonIdRef.current !== targetLessonId) {
+          return;
+        }
+
+        const errCode = extractErrorCode(err);
+        const errStatus = err?.status ?? err?.response?.status;
+        if (
+          NON_RETRYABLE_MEDIA_CODES.has(errCode) ||
+          errStatus === 429 ||
+          errCode === 'RATE_LIMIT_EXCEEDED' ||
+          errCode.endsWith('_RATE_LIMIT_EXCEEDED')
+        ) {
+          nonRetryableErrorRef.current = true;
+        }
+
         const msg =
-          err?.error ||
-          err?.message ||
+          parseErrorMessage(err) ||
           'Không thể cấp quyền phát video cho bài học này. Vui lòng kiểm tra trạng thái đăng ký.';
         setStreamError(msg);
       } finally {
-        setIsLoadingStream(false);
+        if (seq === requestSeqRef.current && activeLessonIdRef.current === targetLessonId) {
+          setIsLoadingStream(false);
+        }
       }
     },
     [lessonId]
@@ -181,11 +254,12 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     return () => {
       if (refreshTimerRef.current) {
         window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
       }
     };
   }, [fetchSignedStream, isAuthInitializing, isAuthenticated, accessToken]);
 
-  // 6. Khởi tạo HLS.js (lazy-loaded động) hoặc Native HLS / MP4 Stream và dọn dẹp chống Memory Leak
+  // 5. Khởi tạo HLS.js (lazy-loaded động) hoặc Native HLS / MP4 Stream và dọn dẹp chống Memory Leak
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamUrl) return;
@@ -235,6 +309,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
             const hls = new HlsCtor({
               enableWorker: true,
               lowLatencyMode: false,
+              startPosition: resumeTimeRef.current > 0 ? resumeTimeRef.current : -1,
               xhrSetup: (xhr) => {
                 xhr.withCredentials = true;
                 const currentToken = useAuthStore.getState().accessToken;
@@ -245,12 +320,12 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
             });
 
             hlsRef.current = hls;
+            video.addEventListener('loadedmetadata', restorePlaybackTime, { once: true });
             hls.loadSource(streamUrl);
             hls.attachMedia(video);
 
             hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
               if (cancelled) return;
-              restorePlaybackTime();
               video.play().catch(() => {});
             });
 
@@ -260,6 +335,55 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
                 switch (data.type) {
                   case HlsCtor.ErrorTypes.NETWORK_ERROR: {
                     const status = data.response?.code;
+                    let xhrErrorCode = '';
+                    let xhrErrorMessage = '';
+                    const xhr = data.networkDetails as XMLHttpRequest | undefined;
+                    try {
+                      const rawText = xhr?.responseText;
+                      if (typeof rawText === 'string' && rawText.trim().startsWith('{')) {
+                        const parsed = JSON.parse(rawText);
+                        xhrErrorCode = extractErrorCode(parsed);
+                        xhrErrorMessage = parseErrorMessage(parsed);
+                      }
+                    } catch {
+                      // response có thể là arraybuffer, bỏ qua parse JSON
+                    }
+
+                    // Nếu gặp giới hạn tần suất 429, dừng tải ngay (không gọi hls.startLoad lặp lại)
+                    if (
+                      status === 429 ||
+                      xhrErrorCode === 'RATE_LIMIT_EXCEEDED' ||
+                      xhrErrorCode.endsWith('_RATE_LIMIT_EXCEEDED')
+                    ) {
+                      nonRetryableErrorRef.current = true;
+                      hls.destroy();
+                      const retryAfterSeconds = extractRetryAfterSeconds({
+                        'retry-after': xhr?.getResponseHeader?.('Retry-After') ?? undefined,
+                        ratelimit: xhr?.getResponseHeader?.('RateLimit') ?? undefined,
+                        'ratelimit-reset': xhr?.getResponseHeader?.('RateLimit-Reset') ?? undefined,
+                      });
+                      const rateLimitMsg = parseErrorMessage({
+                        status: 429,
+                        code: xhrErrorCode || 'MEDIA_RATE_LIMIT_EXCEEDED',
+                        message:
+                          xhrErrorMessage ||
+                          'Quá nhiều yêu cầu tải video trong thời gian ngắn. Vui lòng chờ rồi bấm Thử tải lại video.',
+                        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+                      });
+                      setStreamError(rateLimitMsg);
+                      break;
+                    }
+
+                    if (NON_RETRYABLE_MEDIA_CODES.has(xhrErrorCode) || nonRetryableErrorRef.current) {
+                      nonRetryableErrorRef.current = true;
+                      hls.destroy();
+                      setStreamError(
+                        xhrErrorMessage ||
+                          'Phiên xem video đã bị thu hồi hoặc không hợp lệ trên thiết bị này.'
+                      );
+                      break;
+                    }
+
                     // Nếu Signed Token hết hạn (403/401), tự động xin token mới và giữ nguyên vị trí xem
                     if ((status === 403 || status === 401) && retryCountRef.current < 2) {
                       retryCountRef.current += 1;
@@ -269,7 +393,9 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
                       hls.startLoad();
                     } else {
                       hls.destroy();
-                      setStreamError('Kết nối phát video bị gián đoạn. Vui lòng bấm Thử lại.');
+                      setStreamError(
+                        xhrErrorMessage || 'Kết nối phát video bị gián đoạn. Vui lòng bấm Thử lại.'
+                      );
                     }
                     break;
                   }
@@ -305,7 +431,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     };
   }, [streamUrl, streamType, fetchSignedStream]);
 
-  // 7. Lưu tiến trình trước khi unmount hoặc đóng tab
+  // 6. Lưu tiến trình trước khi unmount hoặc đóng tab
   useEffect(() => {
     const handleBeforeUnload = () => {
       saveProgressSafely(true);
@@ -317,7 +443,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     };
   }, [saveProgressSafely]);
 
-  // 8. Chặn tổ hợp phím Ctrl+S / Cmd+S khi đang xem video
+  // 7. Chặn tổ hợp phím Ctrl+S / Cmd+S khi đang xem video
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
@@ -331,14 +457,12 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
     };
   }, []);
 
-  // 9. Quản lý Fullscreen trên Container (đảm bảo Watermark luôn hiển thị trong Fullscreen)
+  // 8. Quản lý Fullscreen trên Container (đảm bảo Watermark luôn hiển thị trong Fullscreen)
   useEffect(() => {
     const handleFullscreenChange = () => {
       const fsElement =
         document.fullscreenElement || (document as any).webkitFullscreenElement;
 
-      // Nếu trình duyệt tự đưa riêng thẻ <video> vào fullscreen thay vì container,
-      // chuyển ngay sang containerRef để không làm mất Watermark
       if (fsElement && fsElement === videoRef.current && containerRef.current) {
         document.exitFullscreen?.().catch(() => {});
         containerRef.current.requestFullscreen?.().catch(() => {});
@@ -382,13 +506,14 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
   };
 
   const handleVideoError = () => {
-    // Nếu đang xem MP4 mà Signed Token 15 phút vừa hết hạn, tự động làm mới token 1 lần
+    if (nonRetryableErrorRef.current) {
+      setStreamError('Phiên xem video đã hết hiệu lực hoặc bị thu hồi.');
+      return;
+    }
+    // Nếu đang xem MP4 mà Signed Token 15 phút vừa hết hạn, tự động làm mới token tối đa 2 lần
     if (retryCountRef.current < 2) {
       retryCountRef.current += 1;
       fetchSignedStream(true);
-      return;
-    }
-    if (fallbackVideoUrl && streamUrl !== fallbackVideoUrl) {
       return;
     }
     setStreamError('Không thể tải luồng phát video hoặc phiên xem đã hết hạn.');
@@ -419,6 +544,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
           <Button
             size="sm"
             onClick={() => {
+              nonRetryableErrorRef.current = false;
               retryCountRef.current = 0;
               fetchSignedStream(true);
             }}
@@ -431,8 +557,6 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
       </div>
     );
   }
-
-  const currentPos = WATERMARK_POSITIONS[posIndex] || WATERMARK_POSITIONS[0];
 
   return (
     <div
@@ -470,17 +594,7 @@ export const ProtectedVideoPlayer: React.FC<ProtectedVideoPlayerProps> = ({
       </video>
 
       {/* ── Dynamic Watermark chống quay màn hình & chia sẻ trái phép ── */}
-      <div
-        aria-hidden="true"
-        style={{
-          top: currentPos.top,
-          left: currentPos.left,
-          transition: 'top 1.2s ease-in-out, left 1.2s ease-in-out',
-        }}
-        className="pointer-events-none select-none absolute z-20 px-2.5 py-1 rounded-md bg-slate-950/30 text-white/35 font-mono text-[11px] sm:text-xs tracking-wide whitespace-nowrap drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
-      >
-        {watermarkIdentity} | {clockText}
-      </div>
+      <VideoWatermarkOverlay watermarkIdentity={watermarkIdentity} />
 
       {/* ── Nút Toàn màn hình giữ nguyên lớp phủ Watermark ── */}
       <button

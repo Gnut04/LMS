@@ -69,6 +69,7 @@ module.exports = {
   },
 
   // Setup files
+  setupFiles: ['./tests/helpers/jestEnvSetup.ts'],
   globalSetup: './tests/helpers/globalSetup.ts',
   globalTeardown: './tests/helpers/globalTeardown.ts',
 

@@ -1,7 +1,7 @@
 /**
  * frontend/src/pages/instructor/InstructorRevenue.tsx
  *
- * Báo cáo Doanh thu, Tỷ lệ chia sẻ doanh thu (80/20) & Quản lý Rút tiền cho Giảng viên.
+ * Báo cáo Doanh thu, Tỷ lệ chia sẻ doanh thu (95/5) & Quản lý Rút tiền cho Giảng viên.
  */
 
 import { useState } from 'react';
@@ -97,6 +97,9 @@ export function InstructorRevenue() {
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
   });
+
+  const instructorPct = Math.round((analytics?.instructorShareRate ?? 0.95) * 100);
+  const platformPct = Math.round((analytics?.platformFeeRate ?? 0.05) * 100);
 
   // Lấy dữ liệu Phân tích học tập (Learning Analytics)
   const { data: learningAnalytics, isLoading: isLoadingLearning } = useQuery({
@@ -274,10 +277,12 @@ export function InstructorRevenue() {
                 </div>
               </div>
 
-              {/* Card 2: Doanh thu thực nhận (80%) */}
+              {/* Card 2: Doanh thu thực nhận */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-500">Doanh thu Giảng viên (80%)</span>
+                  <span className="text-xs font-semibold text-slate-500">
+                    Doanh thu Giảng viên ({instructorPct}%)
+                  </span>
                   <div className="w-8 h-8 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600">
                     <DollarSign className="w-4 h-4" />
                   </div>
@@ -287,7 +292,7 @@ export function InstructorRevenue() {
                     {(analytics?.totalInstructorEarned || 0).toLocaleString('vi-VN')} đ
                   </span>
                   <span className="text-[11px] text-blue-600 mt-1 block font-medium">
-                    Hưởng 80% từ tổng doanh số bán
+                    Hưởng {instructorPct}% từ tổng doanh số bán
                   </span>
                 </div>
               </div>
@@ -333,7 +338,7 @@ export function InstructorRevenue() {
               </div>
             </div>
 
-            {/* ── Banner Phân chia Tỷ lệ Doanh thu 80 / 20 ────────────── */}
+            {/* ── Banner Phân chia Tỷ lệ Doanh thu ─────────────────────── */}
             <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1">
                 <h4 className="font-bold text-sm text-blue-900 flex items-center gap-2">
@@ -341,17 +346,17 @@ export function InstructorRevenue() {
                   Chính sách Tỷ lệ Chia sẻ Doanh thu (Revenue Sharing Policy)
                 </h4>
                 <p className="text-xs text-blue-800/80 leading-relaxed max-w-2xl">
-                  Giảng viên nhận <strong>80%</strong> doanh thu trực tiếp từ mỗi đơn hàng. Nền tảng giữ lại <strong>20%</strong> để duy trì hạ tầng máy chủ streaming video Cloudflare R2, cổng thanh toán tự động và hệ thống quản lý học tập.
+                  Giảng viên nhận <strong>{instructorPct}%</strong> doanh thu trực tiếp từ mỗi đơn hàng. Nền tảng giữ lại <strong>{platformPct}%</strong> để duy trì hạ tầng máy chủ streaming video Cloudflare R2, cổng thanh toán tự động và hệ thống quản lý học tập.
                 </p>
               </div>
 
               <div className="flex items-center gap-3 shrink-0 bg-white p-3 rounded-xl border border-blue-200 shadow-2xs text-xs font-semibold">
                 <div className="text-center px-3 border-r border-slate-200">
-                  <span className="text-emerald-600 text-base font-black block">80%</span>
+                  <span className="text-emerald-600 text-base font-black block">{instructorPct}%</span>
                   <span className="text-slate-500 text-[10px]">Giảng viên</span>
                 </div>
                 <div className="text-center px-3">
-                  <span className="text-blue-600 text-base font-black block">20%</span>
+                  <span className="text-blue-600 text-base font-black block">{platformPct}%</span>
                   <span className="text-slate-500 text-[10px]">Phí hạ tầng</span>
                 </div>
               </div>
@@ -515,7 +520,7 @@ export function InstructorRevenue() {
                             <th className="py-3 px-4">Giá bán</th>
                             <th className="py-3 px-4">Số học viên</th>
                             <th className="py-3 px-4">Tổng doanh số</th>
-                            <th className="py-3 px-4 text-right">Thực nhận (80%)</th>
+                            <th className="py-3 px-4 text-right">Thực nhận ({instructorPct}%)</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -660,7 +665,7 @@ export function InstructorRevenue() {
                         Tổng giao dịch trả phí: <strong className="text-slate-900">{txData?.summary?.totalTransactions || 0}</strong>
                       </div>
                       <div>
-                        Tổng thực nhận (80%):{' '}
+                        Tổng thực nhận ({instructorPct}%):{' '}
                         <strong className="text-emerald-700">
                           {(txData?.summary?.totalInstructorEarned || 0).toLocaleString('vi-VN')} đ
                         </strong>{' '}
@@ -706,8 +711,8 @@ export function InstructorRevenue() {
                               <th className="py-3 px-4">Học viên</th>
                               <th className="py-3 px-4">Khóa học</th>
                               <th className="py-3 px-4">Giá bán (100%)</th>
-                              <th className="py-3 px-4">Phí nền tảng (20%)</th>
-                              <th className="py-3 px-4 text-right">Thực nhận (80%)</th>
+                              <th className="py-3 px-4">Phí hạ tầng ({platformPct}%)</th>
+                              <th className="py-3 px-4 text-right">Thực nhận ({instructorPct}%)</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">

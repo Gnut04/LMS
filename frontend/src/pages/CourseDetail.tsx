@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
-import { formatCourseDuration } from '@/utils/duration';
+import { formatCourseDuration, formatLessonDuration } from '@/utils/duration';
 import { courseService } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
 import { enrollmentService } from '@/services/enrollment.service';
@@ -14,11 +14,12 @@ import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion';
-import { BookOpen, Clock, PlayCircle, Lock, Unlock, FileText, CheckCircle2, Trophy, Star, MessageSquare, Send, ShieldCheck, HelpCircle, Trash2 } from 'lucide-react';
+import { BookOpen, Clock, PlayCircle, Lock, Unlock, FileText, CheckCircle2, Trophy, Star, MessageSquare, Send, ShieldCheck, HelpCircle, Trash2, Edit, Info } from 'lucide-react';
 
 export function CourseDetail() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { isAuthenticated, accessToken, user } = useAuthStore();
   const [checkoutError, setCheckoutError] = useState('');
@@ -75,9 +76,10 @@ export function CourseDetail() {
 
   const reviewsResponse = (reviewsData as any)?.data;
   const reviewsList: any[] = reviewsResponse?.reviews || [];
+  const fallbackTotalReviews = Number(course?.ratingCount || 0);
   const reviewsStats = reviewsResponse?.stats || {
-    totalReviews: course?.ratingCount || 0,
-    averageRating: course?.rating || 5.0,
+    totalReviews: fallbackTotalReviews,
+    averageRating: fallbackTotalReviews > 0 ? Number(course?.rating || 0) : 0,
     breakdown: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
   };
 
@@ -97,7 +99,30 @@ export function CourseDetail() {
   const [hasInitializedReview, setHasInitializedReview] = useState(false);
   const [deletingReview, setDeletingReview] = useState<any | null>(null);
 
+  const isCourseOwner = Boolean(
+    user?.id &&
+    ((course?.instructorId as any)?._id === user.id || (course?.instructorId as any) === user.id)
+  );
   const isAdminUser = user?.role === 'admin' || (user?.role as string) === 'super_admin';
+  const canInspectCourse = isCourseOwner || isAdminUser;
+
+  // Reset form state khi chuyển sang khóa học khác
+  useEffect(() => {
+    setCheckoutError('');
+    setRatingInput(5);
+    setHoverRating(0);
+    setCommentInput('');
+    setHasInitializedReview(false);
+  }, [slug]);
+
+  // Đồng bộ đánh giá đã viết của học viên trong useEffect (tránh gọi setState trực tiếp trong thân render)
+  useEffect(() => {
+    if (myReview && !hasInitializedReview) {
+      setRatingInput(myReview.rating || 5);
+      setCommentInput(myReview.comment || '');
+      setHasInitializedReview(true);
+    }
+  }, [course?._id, myReview, hasInitializedReview]);
 
   const adminDeleteReviewMutation = useMutation({
     mutationFn: (reviewId: string) => adminService.deleteReview(reviewId),
@@ -111,12 +136,6 @@ export function CourseDetail() {
       toast.error(parseErrorMessage(err) || 'Không thể xóa đánh giá');
     },
   });
-
-  if (myReview && !hasInitializedReview) {
-    setRatingInput(myReview.rating || 5);
-    setCommentInput(myReview.comment || '');
-    setHasInitializedReview(true);
-  }
 
   // Mutation gửi đánh giá
   const submitReviewMutation = useMutation({
@@ -132,19 +151,21 @@ export function CourseDetail() {
       toast.success('Đã lưu đánh giá khóa học thành công!');
     },
     onError: (err: any) => {
-      toast.error(`Lỗi: ${err?.response?.data?.error || err.message || 'Không thể gửi đánh giá'}`);
+      toast.error(`Lỗi: ${parseErrorMessage(err) || 'Không thể gửi đánh giá'}`);
     },
   });
 
   const handleLessonClick = (lesson: any) => {
-    if (isEnrolled || lesson.isPreview) {
+    if (isEnrolled || canInspectCourse || lesson.isPreview) {
       navigate(`/courses/${slug}/learn?lessonId=${lesson._id}`);
-    } else {
+    } else if (course?.status === 'published') {
       handleEnroll();
+    } else {
+      toast.warning('Khóa học này hiện không mở đăng ký mới.');
     }
   };
 
-  // Xử lý nút Enroll / Thanh toán MoMo
+  // Xử lý nút Enroll / Thanh toán
   const isFreeCourse = Boolean(course?.isFree || course?.price === 0);
 
   const checkoutFreeMutation = useMutation({
@@ -157,10 +178,15 @@ export function CourseDetail() {
         data: { isEnrolled: true }
       });
       queryClient.invalidateQueries({ queryKey: ['course-enrollment', course?._id] });
+      queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
+      queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
+      queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
       navigate(`/courses/${course?.slug}/learn`);
     },
     onError: (error: any) => {
-      const errorMsg = error?.response?.data?.error || error?.message || 'Đã có lỗi xảy ra';
+      const errorMsg = parseErrorMessage(error) || 'Đã có lỗi xảy ra';
       if (errorMsg.toLowerCase().includes('already enrolled') || errorMsg.includes('trước đó')) {
         queryClient.setQueryData(['course-enrollment', course?._id], {
           success: true,
@@ -192,7 +218,7 @@ export function CourseDetail() {
       }
     },
     onError: (error: any) => {
-      const errorMsg = error?.response?.data?.error || error?.message || 'Lỗi khởi tạo thanh toán VietQR';
+      const errorMsg = parseErrorMessage(error) || 'Lỗi khởi tạo thanh toán VietQR';
       setCheckoutError(errorMsg);
       toast.error(errorMsg);
     }
@@ -200,7 +226,11 @@ export function CourseDetail() {
 
   const handleEnroll = () => {
     if (!isAuthenticated) {
-      navigate('/login');
+      navigate(`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`);
+      return;
+    }
+    if (course?.status && course.status !== 'published') {
+      toast.warning('Khóa học này hiện không ở trạng thái mở bán công khai.');
       return;
     }
     if (isFreeCourse) {
@@ -225,7 +255,7 @@ export function CourseDetail() {
   }
 
   if (courseError || !course) {
-    const errorMsg = (courseError as any)?.response?.data?.error || (courseError as any)?.response?.data?.message || 'Khóa học này đang ở trạng thái bản nháp hoặc chưa được Ban Quản trị phê duyệt xuất bản.';
+    const errorMsg = parseErrorMessage(courseError) || 'Khóa học này đang ở trạng thái bản nháp hoặc chưa được Ban Quản trị phê duyệt xuất bản.';
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
         <Header />
@@ -256,12 +286,35 @@ export function CourseDetail() {
     <div className="min-h-screen bg-gray-50 flex flex-col">
       <Header />
 
-      {/* Banner chế độ xem trước dành cho Giảng viên & Admin */}
-      {course.status !== 'published' && (
+      {/* Banner trạng thái khóa học phân tách rõ theo đúng vai trò người xem */}
+      {course.status !== 'published' && canInspectCourse && (
         <div className="bg-amber-500 text-slate-950 px-4 py-2.5 text-xs font-bold flex items-center justify-center gap-2 text-center shadow-xs">
-          <Clock className="w-4 h-4" />
+          <Clock className="w-4 h-4 shrink-0" />
           <span>
-            CHẾ ĐỘ XEM TRƯỚC: Khóa học này đang ở trạng thái <strong>[{course.status === 'pending_review' ? 'Chờ duyệt' : course.status === 'rejected' ? 'Bị từ chối' : 'Bản nháp'}]</strong> và chỉ hiển thị với bạn (Giảng viên / Ban Quản trị).
+            CHẾ ĐỘ XEM TRƯỚC: Khóa học này đang ở trạng thái{' '}
+            <strong>
+              [
+              {course.status === 'pending_review'
+                ? 'Chờ duyệt'
+                : course.status === 'rejected'
+                ? 'Bị từ chối'
+                : course.status === 'archived'
+                ? 'Đã lưu trữ'
+                : 'Bản nháp'}
+              ]
+            </strong>{' '}
+            và chỉ hiển thị với Giảng viên sở hữu / Ban Quản trị (cùng học viên đã ghi danh trước đó).
+          </span>
+        </div>
+      )}
+
+      {course.status !== 'published' && isEnrolled && !canInspectCourse && (
+        <div className="bg-blue-600 text-white px-4 py-2.5 text-xs font-medium flex items-center justify-center gap-2 text-center shadow-xs">
+          <Info className="w-4 h-4 shrink-0" />
+          <span>
+            {course.status === 'archived'
+              ? 'Khóa học này đã ngừng nhận đăng ký mới. Quyền học tập trọn đời của bạn vẫn hoạt động bình thường.'
+              : 'Khóa học hiện đang được giảng viên cập nhật phiên bản mới. Quyền học tập của bạn vẫn hoạt động bình thường.'}
           </span>
         </div>
       )}
@@ -375,13 +428,13 @@ export function CourseDetail() {
                                   ) : lesson.isPreview ? (
                                     <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded font-medium">Học thử</span>
                                   ) : (
-                                    isEnrolled ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />
+                                    isEnrolled || canInspectCourse ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />
                                   )}
                                   <span>
                                     {lesson.type === 'video'
-                                      ? '10:00'
+                                      ? formatLessonDuration(lesson.content?.videoDuration ?? lesson.content?.duration) || 'Video'
                                       : lesson.type === 'quiz'
-                                      ? 'Trắc nghiệm (≥ 90%)'
+                                      ? 'Trắc nghiệm'
                                       : 'Bài đọc'}
                                   </span>
                                 </div>
@@ -407,24 +460,42 @@ export function CourseDetail() {
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 mb-8 grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
                 {/* Left: Big Rating Number */}
                 <div className="text-center md:border-r border-slate-200 md:pr-6">
-                  <span className="text-5xl font-black text-slate-900 block tracking-tight">
-                    {reviewsStats.averageRating.toFixed(1)}
-                  </span>
-                  <div className="flex items-center justify-center gap-1 my-2">
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <Star
-                        key={star}
-                        className={`w-5 h-5 ${
-                          star <= Math.round(reviewsStats.averageRating)
-                            ? 'text-amber-400 fill-amber-400'
-                            : 'text-slate-300'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                  <span className="text-xs text-slate-500 block">
-                    {reviewsStats.totalReviews} lượt đánh giá khóa học
-                  </span>
+                  {reviewsStats.totalReviews > 0 ? (
+                    <>
+                      <span className="text-5xl font-black text-slate-900 block tracking-tight">
+                        {Number(reviewsStats.averageRating || 0).toFixed(1)}
+                      </span>
+                      <div className="flex items-center justify-center gap-1 my-2">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star
+                            key={star}
+                            className={`w-5 h-5 ${
+                              star <= Math.round(reviewsStats.averageRating)
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-slate-300'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-xs text-slate-500 block">
+                        {reviewsStats.totalReviews} lượt đánh giá khóa học
+                      </span>
+                    </>
+                  ) : (
+                    <div className="py-3 space-y-1.5">
+                      <span className="text-lg font-bold text-slate-500 block">
+                        Chưa có đánh giá
+                      </span>
+                      <div className="flex items-center justify-center gap-1">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star key={star} className="w-4 h-4 text-slate-300" />
+                        ))}
+                      </div>
+                      <span className="text-xs text-slate-400 block">
+                        0 lượt đánh giá khóa học
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Right: Star Breakdown Bars */}
@@ -454,8 +525,8 @@ export function CourseDetail() {
                 </div>
               </div>
 
-              {/* Form Đánh giá (chỉ hiện khi đã ghi danh) */}
-              {isEnrolled && (
+              {/* Form Đánh giá (chỉ hiện cho học viên đã ghi danh, ẩn với chính Giảng viên chủ khóa) */}
+              {isEnrolled && !isCourseOwner && (
                 <div className="bg-white border border-blue-100 rounded-2xl p-6 mb-8 shadow-sm space-y-4">
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -540,6 +611,7 @@ export function CourseDetail() {
                     const studentName = review.userId?.profile?.firstName
                       ? `${review.userId.profile.firstName} ${review.userId.profile.lastName || ''}`.trim()
                       : review.userId?.email?.split('@')[0] || 'Học viên ẩn danh';
+                    const reviewerAvatar = review.userId?.profile?.avatar || review.userId?.avatar;
 
                     const dateFormatted = new Date(review.createdAt).toLocaleDateString('vi-VN', {
                       year: 'numeric',
@@ -559,9 +631,9 @@ export function CourseDetail() {
                               className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden border border-blue-200 hover:opacity-85 transition-opacity"
                               title="Xem hồ sơ học viên"
                             >
-                              {review.userId?.avatar ? (
+                              {reviewerAvatar ? (
                                 <img
-                                  src={review.userId.avatar}
+                                  src={reviewerAvatar}
                                   alt={studentName}
                                   className="w-full h-full object-cover"
                                 />
@@ -739,7 +811,34 @@ export function CourseDetail() {
                 <Button className="w-full text-lg py-6 shadow-md bg-slate-100 text-slate-400" size="lg" disabled>
                   Đang kiểm tra...
                 </Button>
-              ) : isEnrolled || user?.role === 'admin' || (user?.role as string) === 'super_admin' ? (
+              ) : isCourseOwner ? (
+                <div className="space-y-2.5">
+                  <Button
+                    className="w-full text-base py-6 shadow-md bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl"
+                    size="lg"
+                    onClick={() => {
+                      const hasLessons = syllabus && syllabus.some((s: any) => s.lessons && s.lessons.length > 0);
+                      if (!hasLessons) {
+                        toast.warning('Khóa học chưa có bài giảng nào. Vui lòng thêm chương trình học trong Studio!');
+                        return;
+                      }
+                      navigate(`/courses/${course.slug}/learn`);
+                    }}
+                  >
+                    Xem phòng học (Giảng viên)
+                  </Button>
+                  {course.status !== 'archived' && (
+                    <Button
+                      variant="outline"
+                      className="w-full text-xs py-4 border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold rounded-xl"
+                      onClick={() => navigate(`/instructor/courses/${course._id}/edit`)}
+                    >
+                      <Edit className="w-4 h-4 mr-1.5" />
+                      Chỉnh sửa trong Studio
+                    </Button>
+                  )}
+                </div>
+              ) : isEnrolled || isAdminUser ? (
                 <Button 
                   className={`w-full text-lg py-6 shadow-md text-white ${
                     isCompleted100 ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'
@@ -754,8 +853,21 @@ export function CourseDetail() {
                     navigate(`/courses/${course.slug}/learn`);
                   }}
                 >
-                  {isCompleted100 ? "Ôn tập lại khóa học" : (user?.role === 'admin' || (user?.role as string) === 'super_admin') ? "Vào học ngay (Quyền Admin)" : "Tiếp tục học"}
+                  {isCompleted100 ? "Ôn tập lại khóa học" : isAdminUser && !isEnrolled ? "Vào học ngay (Quyền Admin)" : "Tiếp tục học"}
                 </Button>
+              ) : course.status !== 'published' ? (
+                <div className="space-y-2">
+                  <Button
+                    disabled
+                    className="w-full text-sm py-6 bg-slate-200 text-slate-500 font-semibold rounded-xl cursor-not-allowed"
+                    size="lg"
+                  >
+                    Khóa học hiện ngừng nhận đăng ký mới
+                  </Button>
+                  <p className="text-[11px] text-slate-500 text-center">
+                    Khóa học chưa xuất bản công khai hoặc đã chuyển sang trạng thái lưu trữ.
+                  </p>
+                </div>
               ) : isFreeCourse ? (
                 <Button 
                   className="w-full text-lg py-6 shadow-md bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl" 

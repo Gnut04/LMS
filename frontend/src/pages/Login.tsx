@@ -4,11 +4,11 @@
  * Giao diện Đăng nhập tinh gọn (Basic 1-column card), sạch sẽ, trực quan
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { BookOpen, Eye, EyeOff } from 'lucide-react';
 
@@ -36,8 +36,33 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 
 export function Login() {
   const navigate = useNavigate();
-  const setAuth = useAuthStore((state) => state.setAuth);
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const { setAuth, isAuthenticated, isAuthInitializing, user } = useAuthStore();
   const [showPassword, setShowPassword] = useState(false);
+
+  const rawRedirect = searchParams.get('redirect') || (location.state as any)?.from || '';
+  const safeRedirect =
+    typeof rawRedirect === 'string' &&
+    rawRedirect.startsWith('/') &&
+    !rawRedirect.startsWith('//') &&
+    !rawRedirect.startsWith('/login') &&
+    !rawRedirect.startsWith('/register')
+      ? rawRedirect
+      : '';
+
+  useEffect(() => {
+    if (isAuthInitializing || !isAuthenticated) return;
+    if (safeRedirect) {
+      navigate(safeRedirect, { replace: true });
+    } else if (user?.role === 'admin' || (user?.role as string) === 'super_admin') {
+      navigate('/admin', { replace: true });
+    } else if (user?.role === 'instructor') {
+      navigate('/instructor/courses', { replace: true });
+    } else {
+      navigate('/', { replace: true });
+    }
+  }, [isAuthInitializing, isAuthenticated, user, safeRedirect, navigate]);
 
   const form = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -55,7 +80,9 @@ export function Login() {
       setAuth(data.user, data.accessToken);
       toast.success(`Đăng nhập thành công! Chào mừng ${data.user.name || 'bạn'} quay trở lại.`);
       
-      if (data.user.role === 'admin' || (data.user.role as string) === 'super_admin') {
+      if (safeRedirect) {
+        navigate(safeRedirect, { replace: true });
+      } else if (data.user.role === 'admin' || (data.user.role as string) === 'super_admin') {
         navigate('/admin');
       } else if (data.user.role === 'instructor') {
         navigate('/instructor/courses');

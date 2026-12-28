@@ -13,6 +13,9 @@ export interface CourseProgressResponse {
   totalLessons: number;
   completedCount: number;
   percentage: number;
+  nonQuizTotalLessons?: number;
+  nonQuizCompletedCount?: number;
+  canTakeQuiz?: boolean;
   progressRecords?: LessonProgressRecord[];
   lastAccessedAt?: string;
 }

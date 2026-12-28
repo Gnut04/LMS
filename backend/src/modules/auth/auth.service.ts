@@ -9,6 +9,7 @@ import { hashPassword, comparePassword } from '../../utils/hash';
 import { generateAccessToken, generateRefreshToken } from '../../utils/jwt';
 import { AppError, Errors } from '../../common/errors/AppError';
 import { EmailService } from '../../services/email.service';
+import { isValidPasswordPolicy, PASSWORD_POLICY_MESSAGE } from '../../utils/passwordPolicy';
 
 export const MAX_ACTIVE_SESSIONS = 3;
 export const MAX_OTP_ATTEMPTS = 5;
@@ -78,6 +79,10 @@ export class AuthService {
   }) {
     const email = String(data.email || '').trim().toLowerCase();
     const { password } = data;
+
+    if (!isValidPasswordPolicy(password)) {
+      throw Errors.badRequest(PASSWORD_POLICY_MESSAGE);
+    }
 
     const existingUser = await User.findOne({ email });
     if (existingUser) {
@@ -340,8 +345,8 @@ export class AuthService {
     const { otp, newPassword } = data;
     const now = new Date();
 
-    if (!newPassword || newPassword.length < 6) {
-      throw Errors.badRequest('Mật khẩu mới phải có ít nhất 6 ký tự.');
+    if (!isValidPasswordPolicy(newPassword)) {
+      throw Errors.badRequest(PASSWORD_POLICY_MESSAGE);
     }
 
     const user = await User.findOne({ email }).select(
@@ -448,9 +453,16 @@ export class AuthService {
       throw Errors.badRequest('Email hoặc mật khẩu không chính xác');
     }
 
-    // Check if user is banned
+    // Check if user is banned or inactive/soft-deleted
     if (user.status === 'banned') {
-      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
+      throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
+    }
+    if (user.deletedAt != null || user.status === 'inactive') {
+      throw new AppError(
+        'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
+        403,
+        'ACCOUNT_INACTIVE'
+      );
     }
 
     // Check brute force lock
@@ -536,13 +548,16 @@ export class AuthService {
       );
     }
 
-    // Reset login attempts atomically & đảm bảo tài khoản chưa bị khóa/banned đồng thời
+    // Reset login attempts atomically & đảm bảo tài khoản đang active và chưa bị xóa mềm
     const activeUser = await User.findOneAndUpdate(
       {
         _id: user._id,
-        status: { $ne: 'banned' },
+        status: 'active',
         emailVerified: true,
-        $or: [{ lockUntil: null }, { lockUntil: { $lte: postVerifyNow } }],
+        $and: [
+          { $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }] },
+          { $or: [{ lockUntil: null }, { lockUntil: { $lte: postVerifyNow } }] },
+        ],
       },
       {
         $set: {
@@ -642,7 +657,16 @@ export class AuthService {
 
     if (user.status === 'banned') {
       await AuthService.revokeAllUserSessions(user._id.toString(), 'user_banned');
-      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+      throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+    }
+
+    if (user.deletedAt != null || user.status !== 'active') {
+      await AuthService.revokeAllUserSessions(user._id.toString(), 'user_inactive');
+      throw new AppError(
+        'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
+        403,
+        'ACCOUNT_INACTIVE'
+      );
     }
 
     // Tạo Refresh Token mới và xoay vòng (Rotation) ngay trên cùng bản ghi phiên (giữ nguyên sessionId)

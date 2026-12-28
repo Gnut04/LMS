@@ -52,6 +52,10 @@ export const Errors = {
   forbidden: (message = 'You do not have permission to perform this action') =>
     new AppError(message, 403, 'FORBIDDEN'),
 
+  // 403 Account Banned
+  accountBanned: (message = 'Tài khoản của bạn đã bị khóa bởi Quản trị viên.') =>
+    new AppError(message, 403, 'ACCOUNT_BANNED'),
+
   // 404 Not Found
   notFound: (resource: string) =>
     new AppError(`${resource} not found`, 404, `${resource.toUpperCase().replace(' ', '_')}_NOT_FOUND`),

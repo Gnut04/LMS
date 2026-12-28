@@ -550,8 +550,8 @@ describe('Integration: Instructor Studio Phase 2 (R2 Presign, Reorder, Onboardin
     expect(revRes.status).toBe(200);
     expect(txRes.body.data.transactions.length).toBe(2);
     expect(txRes.body.data.summary.totalGross).toBe(1000000);
-    expect(txRes.body.data.summary.totalPlatformFee).toBe(200000);
-    expect(txRes.body.data.summary.totalInstructorEarned).toBe(800000);
+    expect(txRes.body.data.summary.totalPlatformFee).toBe(50000);
+    expect(txRes.body.data.summary.totalInstructorEarned).toBe(950000);
     expect(txRes.body.data.summary.totalInstructorEarned).toBe(revRes.body.data.totalInstructorEarned);
   });
 });

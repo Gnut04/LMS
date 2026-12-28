@@ -51,7 +51,7 @@ describe('Integration: User Change Password Security & Per-Device Session Manage
     return res.body.accessToken as string;
   }
 
-  it('validates changePassword with 400 AppError (min 8 chars, wrong current, same password) and revokes other devices while keeping current session active', async () => {
+  it('validates unified password policy (>= 6 chars with letters + digits), wrong current, same password, and revokes other devices while keeping current session active', async () => {
     const email = 'pw.security@test.com';
     const initialPassword = 'Password123!';
     await createVerifiedUser(email, initialPassword);
@@ -59,12 +59,37 @@ describe('Integration: User Change Password Security & Per-Device Session Manage
     const tokenDeviceA = await loginDevice(email, initialPassword, 'Mozilla/5.0 Chrome/120 Windows');
     const tokenDeviceB = await loginDevice(email, initialPassword, 'Mozilla/5.0 Safari/17 iPhone');
 
-    // 1. Short newPassword (< 8 chars) -> 400
+    // 1a. Short newPassword (< 6 chars) -> 400
     const shortRes = await request(app)
       .patch('/api/v1/users/change-password')
       .set('Authorization', `Bearer ${tokenDeviceA}`)
-      .send({ currentPassword: initialPassword, newPassword: 'short' });
+      .send({ currentPassword: initialPassword, newPassword: 'ab12' });
     expect(shortRes.status).toBe(400);
+
+    // 1b. Letters-only newPassword (>= 6 chars, no digits) -> 400
+    const lettersOnlyRes = await request(app)
+      .patch('/api/v1/users/change-password')
+      .set('Authorization', `Bearer ${tokenDeviceA}`)
+      .send({ currentPassword: initialPassword, newPassword: 'OnlyLetters' });
+    expect(lettersOnlyRes.status).toBe(400);
+
+    // 1c. Digits-only newPassword (>= 6 chars, no letters) -> 400
+    const digitsOnlyRes = await request(app)
+      .patch('/api/v1/users/change-password')
+      .set('Authorization', `Bearer ${tokenDeviceA}`)
+      .send({ currentPassword: initialPassword, newPassword: '12345678' });
+    expect(digitsOnlyRes.status).toBe(400);
+
+    // 1d. Register also enforces unified 6-char + letter + digit policy -> 400
+    const weakRegRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        email: 'weak.reg@test.com',
+        password: 'onlyletters',
+        firstName: 'Weak',
+        lastName: 'User',
+      });
+    expect(weakRegRes.status).toBe(400);
 
     // 2. Wrong currentPassword -> 400
     const wrongRes = await request(app)
@@ -80,11 +105,11 @@ describe('Integration: User Change Password Security & Per-Device Session Manage
       .send({ currentPassword: initialPassword, newPassword: initialPassword });
     expect(sameRes.status).toBe(400);
 
-    // 4. Valid password change on Device A -> 200
+    // 4. Valid 6-char alphanumeric password change on Device A -> 200
     const okRes = await request(app)
       .patch('/api/v1/users/change-password')
       .set('Authorization', `Bearer ${tokenDeviceA}`)
-      .send({ currentPassword: initialPassword, newPassword: 'NewSecurePassword456!' });
+      .send({ currentPassword: initialPassword, newPassword: 'Pass45' });
     expect(okRes.status).toBe(200);
 
     // Device A stays active (200)
@@ -176,5 +201,61 @@ describe('Integration: User Change Password Security & Per-Device Session Manage
     expect(afterListRes.status).toBe(200);
     expect(afterListRes.body.data.length).toBe(1);
     expect(afterListRes.body.data[0].sessionId).toBe(currentSession.sessionId);
+  });
+
+  it('returns ACCOUNT_BANNED on 403 for banned users and enforces public profile privacy (keeps instructor phone/email, hides student phone & all dateOfBirth)', async () => {
+    const passwordHash = await hashPassword('Pass1234');
+    const student = await User.create({
+      email: 'student.privacy@test.com',
+      passwordHash,
+      role: 'student',
+      status: 'active',
+      emailVerified: true,
+      profile: {
+        firstName: 'Nguyễn Văn',
+        lastName: 'An',
+        phone: '0901112222',
+        dateOfBirth: new Date('2002-05-20'),
+      },
+    });
+
+    const instructor = await User.create({
+      email: 'instructor.contact@test.com',
+      passwordHash,
+      role: 'instructor',
+      instructorStatus: 'approved',
+      status: 'active',
+      emailVerified: true,
+      profile: {
+        firstName: 'Trần Thị',
+        lastName: 'Bình',
+        phone: '0988777666',
+        dateOfBirth: new Date('1990-10-15'),
+      },
+    });
+
+    // Student public profile: hides email, phone, and dateOfBirth
+    const stuPub = await request(app).get(`/api/v1/users/${student._id.toString()}/public-profile`);
+    expect(stuPub.status).toBe(200);
+    expect(stuPub.body.data.user.email).toBeUndefined();
+    expect(stuPub.body.data.user.profile.phone).toBeNull();
+    expect(stuPub.body.data.user.profile.dateOfBirth).toBeUndefined();
+
+    // Instructor public profile: keeps email & phone, hides dateOfBirth
+    const instPub = await request(app).get(`/api/v1/users/${instructor._id.toString()}/public-profile`);
+    expect(instPub.status).toBe(200);
+    expect(instPub.body.data.user.email).toBe('instructor.contact@test.com');
+    expect(instPub.body.data.user.profile.phone).toBe('0988777666');
+    expect(instPub.body.data.user.profile.dateOfBirth).toBeUndefined();
+
+    // Banned user receives 403 with code ACCOUNT_BANNED (distinguishable from course 403 FORBIDDEN)
+    const tokenStu = await loginDevice('student.privacy@test.com', 'Pass1234', 'Chrome/121');
+    await User.findByIdAndUpdate(student._id, { status: 'banned' });
+
+    const bannedMeRes = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${tokenStu}`);
+    expect(bannedMeRes.status).toBe(403);
+    expect(bannedMeRes.body.code).toBe('ACCOUNT_BANNED');
   });
 });

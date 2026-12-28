@@ -11,6 +11,7 @@ import { Header } from '@/components/Header';
 import { userService, type UpdateProfilePayload, type ChangePasswordPayload } from '@/services/user.service';
 import { authService, type ActiveSession } from '@/services/auth.service';
 import { parseErrorMessage } from '@/services/api';
+import { isValidPasswordPolicy, PASSWORD_POLICY_MESSAGE } from '@/lib/passwordPolicy';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
@@ -270,7 +271,7 @@ export function ProfileSettings() {
       // Tự động lưu profile với avatar mới
       await updateProfileMutation.mutateAsync({ avatar: uploadedUrl });
     } catch (error: any) {
-      setProfileErrorMsg(error.message || 'Lỗi khi tải ảnh lên máy chủ');
+      setProfileErrorMsg(parseErrorMessage(error) || 'Lỗi khi tải ảnh lên máy chủ');
     } finally {
       setIsUploadingAvatar(false);
     }
@@ -308,8 +309,8 @@ export function ProfileSettings() {
       return;
     }
 
-    if (!newPassword || newPassword.trim().length < 8) {
-      setPasswordErrorMsg('Mật khẩu mới phải có ít nhất 8 ký tự.');
+    if (!isValidPasswordPolicy(newPassword)) {
+      setPasswordErrorMsg(PASSWORD_POLICY_MESSAGE);
       return;
     }
 
@@ -329,14 +330,14 @@ export function ProfileSettings() {
     });
   };
 
-  // Tính toán độ mạnh của mật khẩu mới
+  // Tính toán độ mạnh của mật khẩu mới (chuẩn tối thiểu 6 ký tự + chữ & số)
   const getPasswordStrength = () => {
     if (!newPassword) return 0;
     let score = 0;
     if (newPassword.length >= 6) score += 1;
-    if (newPassword.length >= 8) score += 1;
-    if (/[A-Z]/.test(newPassword)) score += 1;
-    if (/[0-9]/.test(newPassword)) score += 1;
+    if (/[A-Za-z]/.test(newPassword) && /\d/.test(newPassword)) score += 1;
+    if (newPassword.length >= 10) score += 1;
+    if (/[A-Z]/.test(newPassword) && /[a-z]/.test(newPassword)) score += 1;
     if (/[^A-Za-z0-9]/.test(newPassword)) score += 1;
     return score;
   };
@@ -521,8 +522,8 @@ export function ProfileSettings() {
                       <Input
                         type="text"
                         placeholder="Ví dụ: Nguyễn Văn"
-                        value={lastName}
-                        onChange={(e) => setLastName(e.target.value)}
+                        value={firstName}
+                        onChange={(e) => setFirstName(e.target.value)}
                         className="rounded-xl h-10 text-xs sm:text-sm font-medium"
                       />
                     </div>
@@ -534,8 +535,8 @@ export function ProfileSettings() {
                       <Input
                         type="text"
                         placeholder="Ví dụ: An"
-                        value={firstName}
-                        onChange={(e) => setFirstName(e.target.value)}
+                        value={lastName}
+                        onChange={(e) => setLastName(e.target.value)}
                         className="rounded-xl h-10 text-xs sm:text-sm font-medium"
                       />
                     </div>
@@ -655,7 +656,7 @@ export function ProfileSettings() {
               <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-xs max-w-2xl">
                 <div className="mb-6 pb-4 border-b border-slate-100">
                   <h3 className="text-base font-bold text-slate-900">Đổi mật khẩu tài khoản</h3>
-                  <p className="text-xs text-slate-500">Để đảm bảo an toàn, hãy sử dụng mật khẩu mạnh có ít nhất 6 ký tự kết hợp chữ cái và chữ số.</p>
+                  <p className="text-xs text-slate-500">Để đảm bảo an toàn, mật khẩu phải có ít nhất 6 ký tự và bao gồm cả chữ cái lẫn chữ số.</p>
                 </div>
 
                 {passwordSuccessMsg && (
@@ -704,7 +705,7 @@ export function ProfileSettings() {
                     <div className="relative">
                       <Input
                         type={showNewPass ? 'text' : 'password'}
-                        placeholder="Nhập mật khẩu mới (tối thiểu 8 ký tự)"
+                        placeholder="Nhập mật khẩu mới (ít nhất 6 ký tự, gồm chữ và số)"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         className="rounded-xl h-10 text-xs sm:text-sm pr-10"

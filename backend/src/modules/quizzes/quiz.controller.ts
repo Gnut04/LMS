@@ -104,4 +104,23 @@ export class QuizController {
       next(error);
     }
   }
+
+  /**
+   * Học viên xem chi tiết 1 lượt làm bài kiểm tra của chính mình (Strict Answer Reveal)
+   * GET /api/v1/quizzes/lesson/:lessonId/my-attempts/:attemptId
+   */
+  static async getMyAttemptDetail(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const lessonId = String(req.params.lessonId || '');
+      const attemptId = String(req.params.attemptId || '');
+      const userId = String((req as any).user.userId);
+      const data = await QuizService.getMyQuizAttemptDetail(userId, lessonId, attemptId);
+      res.status(200).json({
+        success: true,
+        data,
+      });
+    } catch (error: any) {
+      next(error);
+    }
+  }
 }

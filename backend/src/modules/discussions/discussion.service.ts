@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import { Discussion } from './discussion.model';
 import { Course } from '../courses/course.model';
 import { Lesson } from '../lessons/lesson.model';
@@ -8,12 +9,53 @@ import { Errors } from '../../common/errors/AppError';
 
 export class DiscussionService {
   /**
-   * Lấy danh sách câu hỏi và phản hồi của bài học
+   * Lấy danh sách câu hỏi và phản hồi của bài học (có kiểm tra quyền truy cập khóa học/ghi danh)
    */
-  static async getLessonDiscussions(lessonId: string) {
-    // 1. Lấy danh sách câu hỏi gốc (top-level questions)
+  static async getLessonDiscussions(
+    lessonId: string,
+    requester?: { userId: string; role: string }
+  ) {
+    if (!lessonId || !Types.ObjectId.isValid(lessonId)) {
+      throw Errors.badRequest('Mã bài học không hợp lệ');
+    }
+
+    const lesson = await Lesson.findById(lessonId).select('_id courseId isPreview').lean();
+    if (!lesson) {
+      throw Errors.notFound('Bài học');
+    }
+
+    const course = await Course.findById(lesson.courseId).select('_id instructorId status').lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+
+    const isAdmin = Boolean(
+      requester && (requester.role === 'admin' || requester.role === 'super_admin')
+    );
+    const isInstructor = Boolean(
+      requester && course.instructorId.toString() === requester.userId
+    );
+    const isPublicPreview = Boolean(course.status === 'published' && lesson.isPreview);
+
+    if (!isAdmin && !isInstructor && !isPublicPreview) {
+      if (!requester) {
+        throw Errors.unauthorized('Vui lòng đăng nhập để xem thảo luận của bài học này.');
+      }
+      const now = new Date();
+      const enrolled = await Enrollment.exists({
+        userId: requester.userId,
+        courseId: course._id,
+        status: { $in: ['active', 'completed'] },
+        $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+      });
+      if (!enrolled) {
+        throw Errors.forbidden('Bạn cần đăng ký khóa học để xem thảo luận của bài học này.');
+      }
+    }
+
+    // 1. Lấy danh sách câu hỏi gốc (top-level questions) — ẩn email PII, populate đúng profile.avatar
     const questions = await Discussion.find({ lessonId, parentId: null })
-      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
       .sort({ isPinned: -1, createdAt: -1 })
       .lean();
 
@@ -21,7 +63,7 @@ export class DiscussionService {
 
     // 2. Lấy tất cả câu trả lời (replies) của các câu hỏi này
     const replies = await Discussion.find({ parentId: { $in: questionIds } })
-      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -47,39 +89,65 @@ export class DiscussionService {
   }
 
   /**
-   * Đặt câu hỏi mới hoặc trả lời câu hỏi
+   * Đặt câu hỏi mới hoặc trả lời câu hỏi (suy diễn courseId từ lessonId để chống Cross-Course IDOR)
    */
   static async createDiscussion(
     userId: string,
     userRole: string,
-    data: { courseId: string; lessonId: string; content: string; parentId?: string }
+    data: { courseId?: string; lessonId: string; content: string; parentId?: string }
   ) {
-    const { courseId, lessonId, content, parentId } = data;
+    const { lessonId, content, parentId } = data;
 
     if (!content || !content.trim()) {
-      throw new Error('Nội dung thảo luận không được để trống');
+      throw Errors.badRequest('Nội dung thảo luận không được để trống');
     }
 
-    // 1. Kiểm tra quyền truy cập (học viên đã ghi danh hoặc giảng viên/admin)
+    if (!lessonId || !Types.ObjectId.isValid(lessonId)) {
+      throw Errors.badRequest('Mã bài học không hợp lệ');
+    }
+
+    // Suy diễn courseId trực tiếp từ bài học trong DB (tuyệt đối bỏ qua req.body.courseId)
+    const lesson = await Lesson.findById(lessonId).select('_id courseId isPreview').lean();
+    if (!lesson) {
+      throw Errors.notFound('Bài học');
+    }
+
+    const courseId = lesson.courseId.toString();
     const isAdmin = userRole === 'admin' || userRole === 'super_admin';
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Khóa học không tồn tại');
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
 
     const isInstructor = course.instructorId.toString() === userId;
 
     if (!isAdmin && !isInstructor) {
+      const now = new Date();
       const enrollment = await Enrollment.findOne({
         userId,
         courseId,
         status: { $in: ['active', 'completed'] },
+        $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
       });
 
-      // Nếu chưa ghi danh, kiểm tra xem bài học có preview không
       if (!enrollment) {
-        const lesson = await Lesson.findById(lessonId);
-        if (!lesson?.isPreview) {
-          throw new Error('Bạn cần đăng ký khóa học để có thể tham gia thảo luận');
+        if (!(lesson.isPreview && course.status === 'published')) {
+          throw Errors.forbidden('Bạn cần đăng ký khóa học để có thể tham gia thảo luận');
         }
+      }
+    }
+
+    let parentDiscussion: any = null;
+    if (parentId) {
+      if (!Types.ObjectId.isValid(parentId)) {
+        throw Errors.badRequest('Mã câu hỏi gốc không hợp lệ');
+      }
+      parentDiscussion = await Discussion.findById(parentId).lean();
+      if (!parentDiscussion) {
+        throw Errors.notFound('Câu hỏi gốc');
+      }
+      if (parentDiscussion.lessonId.toString() !== lessonId || parentDiscussion.parentId) {
+        throw Errors.badRequest('Chỉ được phép phản hồi câu hỏi gốc thuộc cùng bài học này');
       }
     }
 
@@ -93,10 +161,8 @@ export class DiscussionService {
     });
 
     // 3. Kích hoạt thông báo tương ứng
-    if (parentId) {
-      // Phản hồi một câu hỏi: Thông báo cho tác giả câu hỏi gốc
-      const parentDiscussion = await Discussion.findById(parentId);
-      if (parentDiscussion && parentDiscussion.userId.toString() !== userId) {
+    if (parentDiscussion) {
+      if (parentDiscussion.userId.toString() !== userId) {
         await NotificationService.createNotification({
           userId: parentDiscussion.userId.toString(),
           title: 'Có phản hồi mới về câu hỏi của bạn!',
@@ -119,7 +185,7 @@ export class DiscussionService {
     }
 
     const populatedDiscussion = await Discussion.findById(discussion._id)
-      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
       .lean();
 
     return populatedDiscussion;
@@ -230,7 +296,7 @@ export class DiscussionService {
       courseId: { $in: targetCourseIds },
       parentId: null,
     })
-      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
       .populate('courseId', 'title slug instructorId')
       .populate('lessonId', 'title order')
       .sort({ isPinned: -1, createdAt: -1 })
@@ -240,7 +306,7 @@ export class DiscussionService {
     const replies =
       questionIds.length > 0
         ? await Discussion.find({ parentId: { $in: questionIds } })
-            .populate('userId', 'profile.firstName profile.lastName avatar email role')
+            .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
             .sort({ createdAt: 1 })
             .lean()
         : [];

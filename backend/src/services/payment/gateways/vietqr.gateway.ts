@@ -5,6 +5,7 @@
  * Hỗ trợ tạo mã QR Napas 247 động và nhận Webhook biến động số dư (SePay / Casso).
  */
 
+import crypto from 'crypto';
 import {
   IPaymentGateway,
   PaymentRequest,
@@ -13,6 +14,19 @@ import {
   ReturnVerificationResult,
 } from '../payment.interface';
 import { logger } from '../../../utils/logger';
+
+function timingSafeCompareStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function extractAuthApiKey(authHeader: string): string {
+  const trimmed = authHeader.trim();
+  const match = trimmed.match(/^(?:apikey|bearer)\s+(.+)$/i);
+  return match ? match[1].trim() : trimmed;
+}
 
 export class VietqrGateway implements IPaymentGateway {
   readonly name = 'vietqr';
@@ -70,18 +84,37 @@ export class VietqrGateway implements IPaymentGateway {
    */
   async verifyIpn(body: any, headers?: any): Promise<IpnVerificationResult> {
     try {
-      const expectedApiKey = process.env.SEPAY_API_KEY;
-      if (expectedApiKey && headers) {
-        const authHeader = String(headers['authorization'] || headers['Authorization'] || '');
-        if (authHeader && !authHeader.includes(expectedApiKey)) {
-          logger.warn('[VietqrGateway] SePay Webhook API Key không khớp với server');
+      const expectedApiKey = (process.env.SEPAY_API_KEY || '').trim();
+      const isProduction = process.env.NODE_ENV === 'production';
+
+      if (isProduction && !expectedApiKey) {
+        logger.error('[VietqrGateway] SEPAY_API_KEY chưa được cấu hình trên Production — từ chối IPN (fail-closed)');
+        return {
+          isValid: false,
+          isSuccess: false,
+          orderId: '',
+          transactionId: '',
+          amount: 0,
+          message: 'SePay API Key is not configured',
+          raw: body,
+        };
+      }
+
+      if (expectedApiKey) {
+        const rawAuthHeader = headers
+          ? String(headers['authorization'] || headers['Authorization'] || '')
+          : '';
+        const providedKey = extractAuthApiKey(rawAuthHeader);
+
+        if (!providedKey || !timingSafeCompareStrings(providedKey, expectedApiKey)) {
+          logger.warn('[VietqrGateway] SePay Webhook thiếu hoặc sai Authorization API Key');
           return {
             isValid: false,
             isSuccess: false,
             orderId: '',
             transactionId: '',
             amount: 0,
-            message: 'Invalid SePay API Key',
+            message: 'Invalid or missing SePay API Key',
             raw: body,
           };
         }

@@ -35,7 +35,7 @@ export function AdminUsers() {
   }, [searchQuery]);
 
   // Fetch users
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ['admin-users', debouncedSearch, selectedRole, selectedStatus, page],
     queryFn: () =>
       adminService.getUsers({
@@ -50,6 +50,13 @@ export function AdminUsers() {
   const responseData = (data as any)?.data;
   const users: AdminUserItem[] = responseData?.users || [];
   const pagination = responseData?.pagination || { total: 0, totalPages: 1 };
+  const serverTotalPages = responseData?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   // Mutation đổi vai trò
   const updateRoleMutation = useMutation({
@@ -134,6 +141,7 @@ export function AdminUsers() {
           <option value="student">Học viên (Student)</option>
           <option value="instructor">Giảng viên (Instructor)</option>
           <option value="admin">Quản trị viên (Admin)</option>
+          <option value="super_admin">Quản trị viên cấp cao (Super Admin)</option>
         </select>
 
         {/* Status Filter */}
@@ -179,6 +187,7 @@ export function AdminUsers() {
                   const fullName = u.profile?.firstName
                     ? `${u.profile.firstName} ${u.profile.lastName || ''}`.trim()
                     : u.email.split('@')[0];
+                  const userAvatar = (u.profile as any)?.avatar || u.avatar;
 
                   const isMe = u._id === currentAdmin?.id;
                   const isSuperAdmin = (u.role as string) === 'super_admin';
@@ -190,8 +199,8 @@ export function AdminUsers() {
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold flex items-center justify-center text-xs shrink-0 overflow-hidden">
-                            {u.avatar ? (
-                              <img src={u.avatar} alt={fullName} className="w-full h-full object-cover" />
+                            {userAvatar ? (
+                              <img src={userAvatar} alt={fullName} className="w-full h-full object-cover" />
                             ) : (
                               fullName.charAt(0).toUpperCase()
                             )}

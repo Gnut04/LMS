@@ -5,7 +5,10 @@ export class DiscussionController {
   static async getLessonDiscussions(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const lessonId = req.params.lessonId as string;
-      const result = await DiscussionService.getLessonDiscussions(lessonId);
+      const result = await DiscussionService.getLessonDiscussions(
+        lessonId,
+        req.user ? { userId: req.user.userId, role: req.user.role } : undefined
+      );
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

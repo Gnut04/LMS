@@ -43,7 +43,11 @@ export class CourseController {
   static async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       // req.params.id is checked by ownership middleware (isCourseInstructor)
-      const course = await CourseService.updateCourse(req.params.id as string, req.body);
+      const course = await CourseService.updateCourse(
+        req.params.id as string,
+        req.body,
+        req.user?.role
+      );
       res.status(200).json({ success: true, data: course });
     } catch (error) {
       next(error);

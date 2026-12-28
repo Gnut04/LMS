@@ -2,10 +2,11 @@
  * backend/src/modules/payouts/payout.model.ts
  *
  * Quản lý các yêu cầu rút tiền của Giảng viên (Payout Requests).
- * Tỷ lệ phân chia mặc định: Giảng viên nhận 80%, Nền tảng 20%.
+ * Tỷ lệ phân chia mặc định: Giảng viên nhận 95%, Phí hạ tầng nền tảng 5%.
  */
 
 import { Schema, model, Document, Types } from 'mongoose';
+import { PLATFORM_FEE_RATE, INSTRUCTOR_SHARE_RATE } from '../../common/constants/revenue';
 
 export type PayoutStatus = 'pending' | 'approved' | 'rejected' | 'completed' | 'cancelled';
 
@@ -20,8 +21,8 @@ export interface IPayout extends Document {
   _id: Types.ObjectId;
   instructorId: Types.ObjectId;
   amount: number;               // Tổng số tiền trừ từ số dư
-  platformFeeRate: number;      // Tỷ lệ phí sàn (mặc định 0.20 = 20%)
-  instructorShareRate: number;  // Tỷ lệ giảng viên nhận (mặc định 0.80 = 80%)
+  platformFeeRate: number;      // Tỷ lệ phí hạ tầng sàn (mặc định 0.05 = 5%)
+  instructorShareRate: number;  // Tỷ lệ giảng viên nhận (mặc định 0.95 = 95%)
   netAmount: number;            // Số tiền thực chuyển khoản cho giảng viên
   bankInfo: IBankInfo;
   status: PayoutStatus;
@@ -47,8 +48,8 @@ const PayoutSchema = new Schema<IPayout>(
   {
     instructorId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     amount: { type: Number, required: true, min: 200000 },
-    platformFeeRate: { type: Number, default: 0.2 },
-    instructorShareRate: { type: Number, default: 0.8 },
+    platformFeeRate: { type: Number, default: PLATFORM_FEE_RATE },
+    instructorShareRate: { type: Number, default: INSTRUCTOR_SHARE_RATE },
     netAmount: { type: Number, required: true, min: 0 },
     bankInfo: { type: BankInfoSchema, required: true },
     status: {

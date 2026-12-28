@@ -8,8 +8,12 @@ import { useEffect, useState } from 'react';
 import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { adminService } from '@/services/admin.service';
+import { authService } from '@/services/auth.service';
+import { parseErrorMessage, refreshAccessToken } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
+import { toast } from '@/store/toast.store';
 import { Header } from '@/components/Header';
+import { Button } from '@/components/ui/button';
 import {
   LayoutDashboard,
   Users,
@@ -23,12 +27,30 @@ import {
   FileText,
   Menu,
   X,
+  RefreshCw,
 } from 'lucide-react';
 
 export function AdminLayout() {
   const navigate = useNavigate();
-  const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user, setAuth } = useAuthStore();
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isRetryingSession, setIsRetryingSession] = useState(false);
+
+  const handleRetrySessionRestore = async () => {
+    if (isRetryingSession) return;
+    setIsRetryingSession(true);
+    try {
+      await refreshAccessToken();
+      const me = await authService.getMe();
+      if (me?.user && me?.accessToken) {
+        setAuth(me.user, me.accessToken);
+      }
+    } catch (err) {
+      toast.error(parseErrorMessage(err) || 'Không thể kết nối lại phiên Quản trị. Vui lòng thử lại.');
+    } finally {
+      setIsRetryingSession(false);
+    }
+  };
 
   const isAdmin = user?.role === 'admin' || (user?.role as string) === 'super_admin';
   const isSuperAdmin = (user?.role as string) === 'super_admin';
@@ -64,8 +86,32 @@ export function AdminLayout() {
     }
   }, [isAuthInitializing, isAuthenticated, isAdmin, navigate]);
 
-  if (isAuthInitializing || !isAuthenticated || !accessToken || !isAdmin) {
+  if (isAuthInitializing || !isAuthenticated || !isAdmin) {
     return null;
+  }
+
+  if (!accessToken) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
+        <Header />
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-8 max-w-md w-full text-center shadow-xs space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Tạm thời chưa khôi phục được phiên Quản trị</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Kết nối tới máy chủ đang gián đoạn hoặc vượt quá giới hạn tần suất tạm thời. Vui lòng thử kết nối lại.
+            </p>
+            <Button
+              onClick={handleRetrySessionRestore}
+              disabled={isRetryingSession}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl h-10 text-xs"
+            >
+              <RefreshCw className={`w-4 h-4 mr-1.5 ${isRetryingSession ? 'animate-spin' : ''}`} />
+              {isRetryingSession ? 'Đang kết nối lại...' : 'Thử kết nối lại'}
+            </Button>
+          </div>
+        </main>
+      </div>
+    );
   }
 
   const navItems: Array<{

@@ -709,7 +709,7 @@ export function Explore() {
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                       <div>
                         <label className="font-semibold text-slate-700 block mb-1">Danh mục</label>
                         <select
@@ -742,6 +742,24 @@ export function Explore() {
                           {LEVELS.map((l) => (
                             <option key={l.value} value={l.value}>
                               {l.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Mức giá</label>
+                        <select
+                          value={selectedPrice}
+                          onChange={(e) => {
+                            setSelectedPrice(e.target.value);
+                            updateFilters({ priceType: e.target.value, page: 1 });
+                          }}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs"
+                        >
+                          {PRICE_TYPES.map((pt) => (
+                            <option key={pt.value} value={pt.value}>
+                              {pt.label}
                             </option>
                           ))}
                         </select>

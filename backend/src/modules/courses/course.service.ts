@@ -13,6 +13,24 @@ import { generateUploadUrl, deleteFileFromR2, normalizeInternalMediaUrl, extract
 import { buildVietnameseRegex } from '../../utils/vietnamese';
 import { NotificationService } from '../notifications/notification.service';
 import { Errors } from '../../common/errors/AppError';
+import { calculateRevenueSplit } from '../../common/constants/revenue';
+
+import {
+  assertCourseEditableByRole,
+  assertMediaKeyBelongsToCourse,
+  safeDeleteR2KeyIfUnreferenced,
+} from './courseAccess.helper';
+
+const ALLOWED_PRESIGN_UPLOAD_PAIRS: Record<string, string[]> = {
+  '.jpg': ['image/jpeg'],
+  '.jpeg': ['image/jpeg'],
+  '.png': ['image/png'],
+  '.webp': ['image/webp'],
+  '.gif': ['image/gif'],
+  '.mp4': ['video/mp4'],
+  '.webm': ['video/webm'],
+  '.mov': ['video/quicktime'],
+};
 
 export class CourseService {
   /**
@@ -171,7 +189,7 @@ export class CourseService {
     const query = isObjectId ? { _id: identifier } : { slug: identifier };
 
     const course = await Course.findOne(query)
-      .populate('instructorId', 'profile.firstName profile.lastName avatar bio')
+      .populate('instructorId', 'profile.firstName profile.lastName profile.avatar profile.bio')
       .populate('categoryId', 'name slug');
     
     if (!course) throw Errors.notFound('Khóa học');
@@ -271,14 +289,14 @@ export class CourseService {
         ...c,
         enrollmentCount: studentCount,
         grossRevenue: courseGrossRevenue,
-        netRevenue: Math.round(courseGrossRevenue * 0.8),
+        netRevenue: calculateRevenueSplit(courseGrossRevenue).instructorEarned,
       };
     });
 
     // Tổng số học viên duy nhất (Unique Students) & Tổng lượt ghi danh
     const uniqueStudents = new Set(enrollments.map((e) => e.userId.toString())).size;
     const totalEnrollments = enrollments.length;
-    const totalNetRevenue = Math.round(totalGrossRevenue * 0.8);
+    const totalNetRevenue = calculateRevenueSplit(totalGrossRevenue).instructorEarned;
     const hasRatings = ratedCoursesCount > 0;
     const averageRating = hasRatings ? parseFloat((sumRating / ratedCoursesCount).toFixed(1)) : 0;
 
@@ -416,7 +434,7 @@ export class CourseService {
     return { success: true, isArchived: false, message: 'Đã xóa khóa học thành công' };
   }
 
-  static async updateCourse(courseId: string, data: any) {
+  static async updateCourse(courseId: string, data: any, userRole?: string) {
     const allowedFields = [
       'title',
       'slug',
@@ -444,11 +462,15 @@ export class CourseService {
     const course = await Course.findById(courseId);
     if (!course) throw Errors.notFound('Khóa học');
 
+    assertCourseEditableByRole(course, userRole);
+
     if (updateData.thumbnail !== undefined) {
       updateData.thumbnail = normalizeInternalMediaUrl(updateData.thumbnail) || updateData.thumbnail;
+      assertMediaKeyBelongsToCourse(updateData.thumbnail, courseId, userRole);
     }
     if (updateData.previewVideo !== undefined) {
       updateData.previewVideo = normalizeInternalMediaUrl(updateData.previewVideo) || updateData.previewVideo;
+      assertMediaKeyBelongsToCourse(updateData.previewVideo, courseId, userRole);
     }
 
     // Đồng bộ chính xác price & isFree (tránh lệch khi dùng findByIdAndUpdate)
@@ -464,20 +486,6 @@ export class CourseService {
       updateData.isFree = currentPrice === 0;
     }
 
-    // Dọn dẹp thumbnail cũ nếu fileKey thực sự thay đổi
-    const oldThumbKey = extractFileKeyFromUrl(course.thumbnail);
-    const newThumbKey = extractFileKeyFromUrl(updateData.thumbnail);
-    if (oldThumbKey && updateData.thumbnail && oldThumbKey !== newThumbKey) {
-      deleteFileFromR2(oldThumbKey).catch(console.error);
-    }
-
-    // Dọn dẹp preview video cũ nếu fileKey thực sự thay đổi
-    const oldPreviewKey = extractFileKeyFromUrl(course.previewVideo);
-    const newPreviewKey = extractFileKeyFromUrl(updateData.previewVideo);
-    if (oldPreviewKey && updateData.previewVideo && oldPreviewKey !== newPreviewKey) {
-      deleteFileFromR2(oldPreviewKey).catch(console.error);
-    }
-
     // Nếu khóa học đã xuất bản hoặc bị từ chối, khi giảng viên chỉnh sửa nội dung sẽ chuyển về trạng thái draft để cần gửi duyệt lại
     if (course.status === 'published' || course.status === 'rejected') {
       updateData.status = 'draft';
@@ -485,18 +493,46 @@ export class CourseService {
     }
 
     const updated = await Course.findByIdAndUpdate(courseId, updateData, { new: true, runValidators: true });
+
+    // Dọn dẹp thumbnail cũ nếu fileKey thực sự thay đổi và không còn bản ghi khác dùng chung
+    const oldThumbKey = extractFileKeyFromUrl(course.thumbnail);
+    const newThumbKey = extractFileKeyFromUrl(updateData.thumbnail);
+    if (oldThumbKey && updateData.thumbnail && oldThumbKey !== newThumbKey) {
+      await safeDeleteR2KeyIfUnreferenced(oldThumbKey, { courseId });
+    }
+
+    // Dọn dẹp preview video cũ nếu fileKey thực sự thay đổi và không còn bản ghi khác dùng chung
+    const oldPreviewKey = extractFileKeyFromUrl(course.previewVideo);
+    const newPreviewKey = extractFileKeyFromUrl(updateData.previewVideo);
+    if (oldPreviewKey && updateData.previewVideo && oldPreviewKey !== newPreviewKey) {
+      await safeDeleteR2KeyIfUnreferenced(oldPreviewKey, { courseId });
+    }
+
     return updated;
   }
 
   /**
    * Generates a pre-signed URL for the instructor to upload video/thumbnail directly to S3/R2
+   * [AUD-P0-03] Strictly validates extension <-> MIME allowlist (blocks .svg/.html/.js)
    */
   static async getUploadUrl(courseId: string, fileName: string, contentType: string) {
     if (!fileName || !contentType) {
       throw Errors.badRequest('fileName and contentType are required');
     }
 
-    const result = await generateUploadUrl(fileName, contentType, courseId);
+    const trimmedName = String(fileName).trim();
+    const dotIdx = trimmedName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? trimmedName.slice(dotIdx).toLowerCase() : '';
+    const normalizedMime = String(contentType).trim().toLowerCase().split(';')[0];
+
+    const allowedMimes = ALLOWED_PRESIGN_UPLOAD_PAIRS[ext];
+    if (!allowedMimes || !allowedMimes.includes(normalizedMime)) {
+      throw Errors.badRequest(
+        'Định dạng tệp hoặc MIME type không được hỗ trợ (chỉ chấp nhận ảnh .jpg/.png/.webp/.gif hoặc video .mp4/.webm/.mov).'
+      );
+    }
+
+    const result = await generateUploadUrl(trimmedName, normalizedMime, courseId);
     return result;
   }
 

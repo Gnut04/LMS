@@ -47,10 +47,27 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
   try {
     const decoded = verifyAccessToken(token);
 
-    // 1. Kiểm tra trạng thái tài khoản trong DB (ngăn chặn tài khoản bị khóa)
-    const user = await User.findById(decoded.userId).select('status role');
-    if (!user || user.status === 'banned') {
-      res.status(403).json({ error: 'Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ.' });
+    // 1. Kiểm tra trạng thái tài khoản trong DB (chặn banned, inactive, pending_verification và soft-deleted)
+    const user = await User.findById(decoded.userId).select('status role deletedAt');
+    if (!user) {
+      res.status(401).json({
+        error: 'Tài khoản không tồn tại hoặc không hợp lệ.',
+        code: 'UNAUTHORIZED',
+      });
+      return;
+    }
+    if (user.status === 'banned') {
+      res.status(403).json({
+        error: 'Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ.',
+        code: 'ACCOUNT_BANNED',
+      });
+      return;
+    }
+    if (user.deletedAt != null || user.status !== 'active') {
+      res.status(403).json({
+        error: 'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
+        code: 'ACCOUNT_INACTIVE',
+      });
       return;
     }
 
@@ -98,8 +115,8 @@ export const protectOptional = async (
 
   try {
     const decoded = verifyAccessToken(token);
-    const user = await User.findById(decoded.userId).select('status role');
-    if (user && user.status !== 'banned') {
+    const user = await User.findById(decoded.userId).select('status role deletedAt');
+    if (user && user.status === 'active' && user.deletedAt == null) {
       const sessionValid = await isSessionActive(decoded.userId, decoded.sessionId);
       if (sessionValid) {
         req.user = {

@@ -23,17 +23,21 @@ export interface QuizData {
 }
 
 export interface QuizSubmitResult {
+  attemptId?: string;
   attemptNumber?: number;
   scorePercentage: number;
   passed: boolean;
   correctCount: number;
   totalQuestions: number;
+  passingScore?: number;
+  completedAt?: string;
+  canRevealAnswers?: boolean;
   detailedResults: Array<{
     questionId: string;
     question: string;
     options: string[];
     userOption: number;
-    correctOption: number;
+    correctOption?: number;
     isCorrect: boolean;
     explanation?: string;
   }>;
@@ -57,6 +61,8 @@ export interface QuizAttemptsResponse {
     bestScore: number;
     hasPassed: boolean;
   };
+  latestAttemptId?: string | null;
+  latestPassedAttemptId?: string | null;
 }
 
 export const quizService = {
@@ -100,6 +106,21 @@ export const quizService = {
    */
   async getMyAttempts(lessonId: string): Promise<QuizAttemptsResponse> {
     const res: any = await apiClient.get(`/quizzes/lesson/${lessonId}/my-attempts`);
-    return res?.data || { attempts: [], summary: { totalAttempts: 0, bestScore: 0, hasPassed: false } };
+    return (
+      res?.data || {
+        attempts: [],
+        summary: { totalAttempts: 0, bestScore: 0, hasPassed: false },
+        latestAttemptId: null,
+        latestPassedAttemptId: null,
+      }
+    );
+  },
+
+  /**
+   * Học viên xem chi tiết 1 lượt làm bài kiểm tra của chính mình (Strict Answer Reveal)
+   */
+  async getMyAttemptDetail(lessonId: string, attemptId: string): Promise<QuizSubmitResult> {
+    const res: any = await apiClient.get(`/quizzes/lesson/${lessonId}/my-attempts/${attemptId}`);
+    return res?.data || res;
   },
 };

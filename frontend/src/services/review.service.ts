@@ -2,10 +2,11 @@ import apiClient from './api';
 
 export interface ReviewUser {
   _id: string;
-  email: string;
+  email?: string;
   profile?: {
     firstName?: string;
     lastName?: string;
+    avatar?: string;
   };
   avatar?: string;
 }

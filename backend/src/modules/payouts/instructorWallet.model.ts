@@ -10,6 +10,7 @@ export interface IInstructorWallet extends Document {
   _id: Types.ObjectId;
   instructorId: Types.ObjectId;
   reservedBalance: number;
+  paidOutBalance: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -23,6 +24,12 @@ const InstructorWalletSchema = new Schema<IInstructorWallet>(
       unique: true,
     },
     reservedBalance: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+    },
+    paidOutBalance: {
       type: Number,
       required: true,
       default: 0,

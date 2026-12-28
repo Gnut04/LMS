@@ -159,9 +159,9 @@ export function Home() {
                       : 'Giảng viên LMS'
                   }
                   thumbnail={course.thumbnail || 'https://images.unsplash.com/photo-1633356122544-f134324a6cee?w=800&q=80'}
-                  price={course.price}
-                  rating={course.rating}
-                  reviewsCount={course.ratingCount}
+                  price={course.price ?? 0}
+                  rating={course.rating ?? 0}
+                  reviewsCount={course.ratingCount ?? 0}
                 />
               ))
             )}

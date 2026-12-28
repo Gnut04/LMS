@@ -233,8 +233,8 @@ describe('Integration: Admin Portal Security, Data Integrity & Concurrency (Phas
     await Payout.create({
       instructorId: inst.user._id,
       amount: 300000,
-      platformFeeRate: 0.2,
-      instructorShareRate: 0.8,
+      platformFeeRate: 0.05,
+      instructorShareRate: 0.95,
       netAmount: 300000,
       status: 'pending',
       bankInfo: { bankName: 'MB', accountNumber: '123456', accountHolderName: 'INST' },

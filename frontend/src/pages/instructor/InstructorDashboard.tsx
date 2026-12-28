@@ -54,7 +54,7 @@ export function InstructorDashboard() {
   });
 
   const responseData = (data as any)?.data;
-  const courses: any[] = responseData?.courses || [];
+  const courses: any[] = useMemo(() => responseData?.courses || [], [responseData?.courses]);
   const stats = responseData?.stats || {
     totalCourses: 0,
     activeCoursesCount: 0,
@@ -209,7 +209,7 @@ export function InstructorDashboard() {
 
             <div className="bg-slate-800/90 border border-slate-700/80 p-5 rounded-2xl">
               <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
-                <span>Doanh thu thực nhận (80%)</span>
+                <span>Doanh thu thực nhận (95%)</span>
                 <DollarSign className="w-4 h-4 text-amber-400" />
               </div>
               <span className="text-2xl font-bold text-amber-400 block">

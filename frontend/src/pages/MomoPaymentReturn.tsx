@@ -4,24 +4,30 @@
  * Trang Tiếp nhận & Hiển thị kết quả thanh toán từ Cổng MoMo (Return URL Callback)
  */
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { 
-  CheckCircle2, 
-  XCircle, 
-  ArrowRight, 
-  RotateCcw 
+import {
+  CheckCircle2,
+  XCircle,
+  ArrowRight,
+  RotateCcw,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 
 import { Header } from '@/components/Header';
 import { Button } from '@/components/ui/button';
 import { orderService } from '@/services/order.service';
+import { parseErrorMessage } from '@/services/api';
 import { queryClient } from '@/lib/queryClient';
+
+const MAX_MOMO_SYNC_POLLS = 6;
 
 export function MomoPaymentReturn() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const [pollCount, setPollCount] = useState(0);
 
   const queryParamsObj = Object.fromEntries(searchParams.entries());
   const resultCode = searchParams.get('resultCode');
@@ -32,27 +38,55 @@ export function MomoPaymentReturn() {
 
   const isSuccessCode = resultCode === '0';
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ['momo-verify-return', orderId, resultCode],
     queryFn: () => orderService.verifyMomoReturn(queryParamsObj),
     enabled: Boolean(orderId),
     staleTime: Infinity,
+    retry: false,
   });
 
-  // Khi thanh toán thành công, cập nhật cache ghi danh
+  const isVerifiedSuccess = Boolean(data?.data?.success) && !isError;
+  const orderStatus = data?.data?.order?.status;
+  const isPendingIpnSync =
+    isSuccessCode && !isError && !isVerifiedSuccess && orderStatus === 'pending';
+
+  // Nếu user redirect về trước khi IPN từ MoMo kịp tới (order còn pending), tự kiểm tra tối đa 6 nhịp (~2.5s/nhịp)
   useEffect(() => {
-    if (data?.data?.success && data?.data?.course?._id) {
-      queryClient.setQueryData(['course-enrollment', data.data.course._id], {
+    if (!isPendingIpnSync || pollCount >= MAX_MOMO_SYNC_POLLS) return;
+
+    const timer = window.setTimeout(() => {
+      setPollCount((prev) => prev + 1);
+      refetch();
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
+  }, [isPendingIpnSync, pollCount, refetch]);
+
+  // Khi thanh toán đã được Backend xác nhận thành công, đồng bộ toàn bộ cache ghi danh & đơn hàng
+  useEffect(() => {
+    const courseId = data?.data?.course?._id;
+    if (isVerifiedSuccess && courseId) {
+      queryClient.setQueryData(['course-enrollment', courseId], {
         success: true,
-        data: { isEnrolled: true }
+        data: { isEnrolled: true },
       });
-      queryClient.invalidateQueries({ queryKey: ['course-enrollment', data.data.course._id] });
+      queryClient.invalidateQueries({ queryKey: ['course-enrollment', courseId] });
+      queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
+      queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
       queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
     }
-  }, [data]);
+  }, [isVerifiedSuccess, data]);
 
   const course = data?.data?.course;
   const courseSlug = course?.slug;
+  const failureMessage =
+    data?.data?.message ||
+    parseErrorMessage(error) ||
+    message ||
+    'Giao dịch qua Ví MoMo không thành công hoặc bạn đã hủy giao dịch.';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
@@ -60,18 +94,21 @@ export function MomoPaymentReturn() {
 
       <main className="flex-1 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
         <div className="max-w-md w-full mx-auto">
-          
-          {isLoading ? (
+          {isLoading || (isPendingIpnSync && pollCount < MAX_MOMO_SYNC_POLLS) ? (
             <div className="bg-white border border-slate-200/90 py-12 px-6 rounded-2xl shadow-xs text-center space-y-4">
               <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
-              <h2 className="text-base font-bold text-slate-900">Đang xác thực giao dịch MoMo...</h2>
-              <p className="text-xs text-slate-500">Vui lòng chờ trong giây lát trong khi hệ thống đồng bộ với máy chủ MoMo.</p>
+              <h2 className="text-base font-bold text-slate-900">
+                {isPendingIpnSync
+                  ? 'Đang chờ hệ thống xác nhận giao dịch từ Ví MoMo...'
+                  : 'Đang xác thực giao dịch MoMo...'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Vui lòng chờ trong giây lát trong khi hệ thống đối soát kết quả thanh toán với máy chủ MoMo.
+              </p>
             </div>
-          ) : isSuccessCode && (data?.data?.success || !isError) ? (
-            /* ── GIAO DỊCH THÀNH CÔNG ── */
+          ) : isVerifiedSuccess ? (
+            /* ── GIAO DỊCH ĐÃ ĐƯỢC BACKEND XÁC NHẬN THÀNH CÔNG ── */
             <div className="bg-white border border-slate-200/90 p-6 sm:p-8 rounded-2xl shadow-xs space-y-6">
-              
-              {/* Header Icon */}
               <div className="text-center space-y-2">
                 <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto ring-8 ring-emerald-50/50">
                   <CheckCircle2 className="w-9 h-9" />
@@ -84,7 +121,6 @@ export function MomoPaymentReturn() {
                 </p>
               </div>
 
-              {/* Order Details Card */}
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/60 space-y-2.5 text-xs">
                 {course && (
                   <div className="flex justify-between items-start pb-2.5 border-b border-slate-200/60">
@@ -98,7 +134,9 @@ export function MomoPaymentReturn() {
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500">Số tiền:</span>
                   <span className="font-bold text-emerald-600 text-sm">
-                    {amount ? Number(amount).toLocaleString('vi-VN') + ' đ' : 'Đã thanh toán'}
+                    {amount && Number.isFinite(Number(amount))
+                      ? Number(amount).toLocaleString('vi-VN') + ' đ'
+                      : 'Đã thanh toán'}
                   </span>
                 </div>
 
@@ -122,7 +160,6 @@ export function MomoPaymentReturn() {
                 )}
               </div>
 
-              {/* Action Buttons */}
               <div className="space-y-2.5">
                 {courseSlug ? (
                   <Button
@@ -148,10 +185,43 @@ export function MomoPaymentReturn() {
                 </Link>
               </div>
             </div>
+          ) : isPendingIpnSync ? (
+            /* ── ĐƠN ĐANG CHỜ ĐỒNG BỘ TỪ MOMO (KHÔNG BÁO THÀNH CÔNG GIẢ) ── */
+            <div className="bg-white border border-amber-200 p-6 sm:p-8 rounded-2xl shadow-xs space-y-6">
+              <div className="text-center space-y-2">
+                <div className="w-16 h-16 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto ring-8 ring-amber-50/50">
+                  <Clock className="w-9 h-9" />
+                </div>
+                <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+                  Đang chờ xác nhận thanh toán
+                </h1>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {data?.data?.message ||
+                    'Hệ thống chưa nhận được tín hiệu chốt giao dịch từ Ví MoMo. Bạn có thể bấm kiểm tra lại hoặc theo dõi tại Lịch sử đơn hàng.'}
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <Button
+                  onClick={() => refetch()}
+                  disabled={isFetching}
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl h-11 text-xs flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />
+                  {isFetching ? 'Đang kiểm tra...' : 'Kiểm tra lại trạng thái'}
+                </Button>
+
+                <Link
+                  to="/my-orders"
+                  className="block text-center text-xs font-semibold text-blue-600 hover:text-blue-700 py-1"
+                >
+                  Xem Lịch sử đơn hàng của tôi
+                </Link>
+              </div>
+            </div>
           ) : (
-            /* ── GIAO DỊCH THẤT BẠI HOẶC BỊ HỦY ── */
+            /* ── GIAO DỊCH THẤT BẠI HOẶC BỊ TỪ CHỐI ĐỐI SOÁT ── */
             <div className="bg-white border border-slate-200/90 p-6 sm:p-8 rounded-2xl shadow-xs space-y-6">
-              
               <div className="text-center space-y-2">
                 <div className="w-16 h-16 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto ring-8 ring-rose-50/50">
                   <XCircle className="w-9 h-9" />
@@ -159,12 +229,9 @@ export function MomoPaymentReturn() {
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                   Thanh toán chưa hoàn tất
                 </h1>
-                <p className="text-xs text-slate-500">
-                  {message || 'Giao dịch qua Ví MoMo không thành công hoặc bạn đã hủy giao dịch.'}
-                </p>
+                <p className="text-xs text-slate-500">{failureMessage}</p>
               </div>
 
-              {/* Action Buttons */}
               <div className="space-y-2.5 pt-2">
                 <Button
                   onClick={() => navigate(courseSlug ? `/courses/${courseSlug}` : '/explore')}
@@ -174,10 +241,10 @@ export function MomoPaymentReturn() {
                 </Button>
 
                 <Link
-                  to="/"
+                  to="/my-orders"
                   className="block text-center text-xs font-semibold text-slate-600 hover:text-slate-900 py-1"
                 >
-                  Về trang chủ
+                  Xem Lịch sử đơn hàng
                 </Link>
               </div>
             </div>

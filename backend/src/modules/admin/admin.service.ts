@@ -13,6 +13,7 @@ import { AuditLogService, AUDIT_ACTIONS } from '../system/auditLog.service';
 import { buildVietnameseRegex } from '../../utils/vietnamese';
 import { NotificationService } from '../notifications/notification.service';
 import { Errors } from '../../common/errors/AppError';
+import { calculateRevenueSplit } from '../../common/constants/revenue';
 import { logger } from '../../utils/logger';
 
 const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
@@ -1205,7 +1206,7 @@ export class AdminService {
       ]);
 
       const remainingGross = activeEnrollments.reduce((sum, e) => sum + (e.price || 0), 0);
-      const newNetEarned = Math.round(remainingGross * 0.8);
+      const { instructorEarned: newNetEarned } = calculateRevenueSplit(remainingGross);
       const totalPaidOut = completedPayouts.reduce((sum, p) => sum + (p.amount || 0), 0);
       const reservedBalance = wallet?.reservedBalance || 0;
 

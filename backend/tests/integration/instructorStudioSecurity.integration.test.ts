@@ -271,7 +271,7 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
       order: 1,
     });
 
-    await Lesson.create({
+    const previewLesson = await Lesson.create({
       courseId: course._id,
       sectionId: section._id,
       title: 'Free Preview Lesson',
@@ -281,7 +281,7 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
       content: { text: 'PUBLIC_PREVIEW_TEXT' },
     });
 
-    await Lesson.create({
+    const paidLesson = await Lesson.create({
       courseId: course._id,
       sectionId: section._id,
       title: 'Paid Secret Lesson',
@@ -319,6 +319,9 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
     expect(saveQuizRes.status).toBe(200);
     const questionId = saveQuizRes.body.data.questions[0]._id as string;
 
+    // saveQuiz resets published course to draft for Admin re-approval ([AUD-P1-10]); re-approve for guest preview checks below
+    await Course.findByIdAndUpdate(course._id, { status: 'published' });
+
     // Guest / unenrolled student calling GET /courses/:courseId/sections/:sectionId/lessons
     const guestLessonsRes = await request(app).get(
       `/api/v1/courses/${course._id.toString()}/sections/${section._id.toString()}/lessons`
@@ -354,6 +357,23 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
     const unlockedPaidItem = enrolledLessonsRes.body.data.find((l: any) => l.title === 'Paid Secret Lesson');
     expect(unlockedPaidItem.isLocked).toBe(false);
     expect(unlockedPaidItem.content.text).toBe('TOP_SECRET_PAID_CONTENT');
+
+    // Before completing all non-quiz lessons, submitting quiz must be blocked with 403 QUIZ_PREREQUISITES_NOT_MET
+    const blockedBeforeDone = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}/submit`)
+      .set('Authorization', `Bearer ${enrolledStudent.token}`)
+      .send({ answers: { [questionId]: 1 } });
+    expect(blockedBeforeDone.status).toBe(403);
+    expect(blockedBeforeDone.body.error?.code).toBe('QUIZ_PREREQUISITES_NOT_MET');
+
+    // Mark both article lessons as completed, then quiz submission succeeds
+    for (const reqLesson of [previewLesson, paidLesson]) {
+      const doneRes = await request(app)
+        .patch('/api/v1/enrollments/progress')
+        .set('Authorization', `Bearer ${enrolledStudent.token}`)
+        .send({ courseId: course._id.toString(), lessonId: reqLesson._id.toString() });
+      expect(doneRes.status).toBe(200);
+    }
 
     const enrolledSubmit = await request(app)
       .post(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}/submit`)
@@ -561,7 +581,7 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
       status: 'published',
     });
 
-    // 1,000,000 VND gross -> 800,000 VND net share (80%)
+    // 1,000,000 VND gross -> 950,000 VND net share (95%)
     await Enrollment.create({
       userId: student.user._id,
       courseId: course._id,
@@ -615,7 +635,7 @@ describe('Integration: Instructor Studio Security, R2 Data Safety & Payout Cance
       .get('/api/v1/payouts/instructor/analytics')
       .set('Authorization', `Bearer ${instA.token}`);
     expect(analyticsRes.status).toBe(200);
-    expect(analyticsRes.body.data.availableBalance).toBe(800000);
+    expect(analyticsRes.body.data.availableBalance).toBe(950000);
     expect(analyticsRes.body.data.totalPendingPayout).toBe(0);
   });
 });

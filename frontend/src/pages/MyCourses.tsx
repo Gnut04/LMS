@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
 import { enrollmentService, type MyCourseItem } from '@/services/enrollment.service';
@@ -23,6 +23,7 @@ import { removeVietnameseTones } from '@/lib/utils';
 
 export function MyCourses() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated, accessToken, isAuthInitializing } = useAuthStore();
   const [activeTab, setActiveTab] = useState<'all' | 'in_progress' | 'completed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -30,9 +31,9 @@ export function MyCourses() {
   // Chuyển hướng nếu chưa đăng nhập (chờ khôi phục phiên xong khi F5)
   useEffect(() => {
     if (!isAuthInitializing && !isAuthenticated) {
-      navigate('/login');
+      navigate(`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`, { replace: true });
     }
-  }, [isAuthInitializing, isAuthenticated, navigate]);
+  }, [isAuthInitializing, isAuthenticated, location.pathname, location.search, navigate]);
 
   // Lấy danh sách khóa học của tôi
   const { data: myCoursesData, isLoading } = useQuery({

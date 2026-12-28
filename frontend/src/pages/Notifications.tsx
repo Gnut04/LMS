@@ -68,7 +68,7 @@ export function Notifications() {
     }
   }, [isAuthInitializing, isAuthenticated, navigate]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ['notifications-page', filterTab, page],
     queryFn: () =>
       notificationService.getNotifications({
@@ -78,6 +78,15 @@ export function Notifications() {
       }),
     enabled: isAuthenticated && !!accessToken,
   });
+
+  const pagination = data?.pagination || { total: 0, page: 1, limit, totalPages: 1 };
+  const serverTotalPages = data?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   const invalidateAllNotificationQueries = () => {
     queryClient.invalidateQueries({ queryKey: ['notifications-page'] });
@@ -120,7 +129,6 @@ export function Notifications() {
   }
 
   const notifications: NotificationItem[] = data?.data || [];
-  const pagination = data?.pagination || { total: 0, page: 1, limit, totalPages: 1 };
   const unreadCount = data?.unreadCount ?? 0;
 
   const handleOpenNotification = (item: NotificationItem) => {

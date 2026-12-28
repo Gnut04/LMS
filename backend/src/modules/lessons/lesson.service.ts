@@ -8,16 +8,37 @@ import { Quiz } from '../quizzes/quiz.model';
 import { QuizAttempt } from '../quizzes/quizAttempt.model';
 import { Discussion } from '../discussions/discussion.model';
 import { Progress } from '../progress/progress.model';
-import { deleteFileFromR2, extractFileKeyFromUrl, normalizeInternalMediaUrl } from '../../utils/s3';
+import {
+  deleteFileFromR2,
+  deletePrefixFromR2,
+  extractFileKeyFromUrl,
+  normalizeInternalMediaUrl,
+} from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
 import { sanitizeLessonHtml } from '../../utils/sanitizeHtml';
-import { Errors } from '../../common/errors/AppError';
+import { HlsPackagerService } from '../../services/hlsPackager.service';
+import { AppError, Errors } from '../../common/errors/AppError';
+import {
+  assertCourseEditableByRole,
+  assertMediaKeyBelongsToCourse,
+  resetCourseToDraftIfNeeded,
+  safeDeleteR2KeyIfUnreferenced,
+} from '../courses/courseAccess.helper';
 
 function sanitizeLessonContentPayload(rawContent: any) {
   if (!rawContent || typeof rawContent !== 'object') return rawContent;
   const cleaned = { ...rawContent };
+  // Không cho phép client tự ghi đè các trường nội bộ của HLS AES-128
+  delete cleaned.hlsUrl;
+  delete cleaned.hlsKeyEnc;
+  delete cleaned.hlsIvHex;
+  delete cleaned.hlsStatus;
   if (cleaned.videoUrl !== undefined && cleaned.videoUrl !== null) {
     cleaned.videoUrl = normalizeInternalMediaUrl(cleaned.videoUrl) ?? cleaned.videoUrl;
+    // [AUD-P1-08] Tự suy diễn videoProvider = 'upload' cho mọi video lưu nội bộ để kích hoạt đóng gói HLS AES-128 Lớp 2
+    if (extractFileKeyFromUrl(cleaned.videoUrl)) {
+      cleaned.videoProvider = 'upload';
+    }
   }
   if (cleaned.fileUrl !== undefined && cleaned.fileUrl !== null) {
     cleaned.fileUrl = normalizeInternalMediaUrl(cleaned.fileUrl) ?? cleaned.fileUrl;
@@ -29,6 +50,20 @@ function sanitizeLessonContentPayload(rawContent: any) {
     cleaned.videoDuration = cleaned.duration;
   }
   return cleaned;
+}
+
+function stripSensitiveLessonFields<T extends any>(lessonDoc: T): T {
+  if (!lessonDoc) return lessonDoc;
+  const obj = typeof (lessonDoc as any).toObject === 'function' ? (lessonDoc as any).toObject() : lessonDoc;
+  if (obj?.content && 'hlsKeyEnc' in obj.content) {
+    delete obj.content.hlsKeyEnc;
+  }
+  return obj;
+}
+
+export interface MediaSessionContext {
+  sessionId?: string;
+  hasRefreshCookie?: boolean;
 }
 
 export class LessonService {
@@ -62,7 +97,11 @@ export class LessonService {
   /**
    * Kiểm tra quyền thực tế trong Database và cấp Signed Stream URL có thời hạn 15 phút
    */
-  static async getAuthorizedStreamInfo(lessonId: string, requestUserId?: string) {
+  static async getAuthorizedStreamInfo(
+    lessonId: string,
+    requestUserId?: string,
+    sessionContext?: MediaSessionContext
+  ) {
     if (!lessonId || !/^[0-9a-fA-F]{24}$/.test(lessonId)) {
       throw Errors.badRequest('Mã bài học không hợp lệ');
     }
@@ -81,9 +120,19 @@ export class LessonService {
     let hasAccess = false;
 
     if (requestUserId && /^[0-9a-fA-F]{24}$/.test(requestUserId)) {
-      const dbUser = await User.findById(requestUserId).select('role status').lean();
-      if (!dbUser || dbUser.status === 'banned') {
-        throw Errors.forbidden('Tài khoản của bạn không hợp lệ hoặc đã bị khóa.');
+      const dbUser = await User.findById(requestUserId).select('role status deletedAt').lean();
+      if (!dbUser) {
+        throw Errors.unauthorized('Tài khoản không tồn tại hoặc không hợp lệ.');
+      }
+      if (dbUser.status === 'banned') {
+        throw Errors.accountBanned('Tài khoản của bạn không hợp lệ hoặc đã bị khóa.');
+      }
+      if (dbUser.deletedAt != null || dbUser.status !== 'active') {
+        throw new AppError(
+          'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
+          403,
+          'ACCOUNT_INACTIVE'
+        );
       }
 
       effectiveUserId = dbUser._id.toString();
@@ -125,16 +174,22 @@ export class LessonService {
       throw Errors.forbidden('Bạn cần đăng ký khóa học để có quyền xem video bài giảng này.');
     }
 
-    const rawVideoUrl = lesson.content?.videoUrl || '';
-    const extractedKey = extractFileKeyFromUrl(rawVideoUrl);
+    const preferredMediaUrl =
+      lesson.content?.hlsStatus === 'ready' && lesson.content?.hlsUrl
+        ? lesson.content.hlsUrl
+        : lesson.content?.videoUrl || '';
+    const extractedKey = extractFileKeyFromUrl(preferredMediaUrl);
     const cleanFileKey = extractedKey ? sanitizeStorageFileKey(extractedKey) : null;
 
     if (cleanFileKey) {
+      const isAuthenticatedViewer = effectiveUserId !== 'guest_preview';
       const { token, expiresAt } = signMediaToken({
         userId: effectiveUserId,
         lessonId: lesson._id.toString(),
         courseId: lesson.courseId.toString(),
         fileKey: cleanFileKey,
+        sessionId: isAuthenticatedViewer ? sessionContext?.sessionId : undefined,
+        cookieBound: isAuthenticatedViewer ? Boolean(sessionContext?.hasRefreshCookie) : false,
       });
 
       const signedStreamUrl = `/api/v1/media/${cleanFileKey}?token=${encodeURIComponent(token)}`;
@@ -152,7 +207,7 @@ export class LessonService {
 
     // Trường hợp link YouTube hoặc video sample bên ngoài
     const fallbackUrl =
-      rawVideoUrl.trim() ||
+      (lesson.content?.videoUrl || '').trim() ||
       'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
     const isExternalHls = fallbackUrl.toLowerCase().includes('.m3u8');
 
@@ -167,7 +222,7 @@ export class LessonService {
   }
   static async getLessonsBySectionId(
     sectionId: string,
-    user?: { userId: string; role: string }
+    user?: { userId: string; role: string; sessionId?: string; hasRefreshCookie?: boolean }
   ): Promise<any[]> {
     if (!sectionId || !/^[0-9a-fA-F]{24}$/.test(sectionId)) {
       throw Errors.badRequest('Mã chương học không hợp lệ');
@@ -206,16 +261,20 @@ export class LessonService {
 
     return lessons.map((les) => {
       if (les.isPreview || hasFullAccess) {
-        const safeContent = { ...(les.content || {}) };
+        const safeContent: Record<string, any> = { ...(les.content || {}) };
+        delete safeContent.hlsKeyEnc;
         if (safeContent.videoUrl) {
           const extractedKey = extractFileKeyFromUrl(safeContent.videoUrl);
           const cleanKey = extractedKey ? sanitizeStorageFileKey(extractedKey) : null;
           if (cleanKey) {
+            const isAuthViewer = effectiveUid !== 'guest_preview';
             const { token } = signMediaToken({
               userId: effectiveUid,
               lessonId: les._id.toString(),
               courseId: courseIdStr,
               fileKey: cleanKey,
+              sessionId: isAuthViewer ? user?.sessionId : undefined,
+              cookieBound: isAuthViewer ? Boolean(user?.hasRefreshCookie) : false,
             });
             safeContent.videoUrl = `/api/v1/media/${cleanKey}?token=${encodeURIComponent(token)}`;
           }
@@ -239,15 +298,21 @@ export class LessonService {
   static async getLessonById(lessonId: string) {
     const lesson = await Lesson.findById(lessonId);
     if (!lesson) throw Errors.notFound('Bài học');
-    return lesson;
+    return stripSensitiveLessonFields(lesson);
   }
 
-  static async createLesson(sectionId: string, data: any) {
+  static async createLesson(sectionId: string, data: any, userRole?: string) {
     const section = await Section.findById(sectionId);
     if (!section) throw Errors.notFound('Chương học');
 
+    const course = await Course.findById(section.courseId).select('_id status').lean();
+    assertCourseEditableByRole(course, userRole);
+
     const { title, type, isPreview } = data;
     const content = sanitizeLessonContentPayload(data.content);
+    const targetCourseId = section.courseId.toString();
+    assertMediaKeyBelongsToCourse(content?.videoUrl, targetCourseId, userRole);
+    assertMediaKeyBelongsToCourse(content?.fileUrl, targetCourseId, userRole);
 
     // Mỗi khóa học chỉ được phép có tối đa 01 bài Quiz cuối khóa
     if (type === 'quiz') {
@@ -287,12 +352,24 @@ export class LessonService {
       { status: 'draft', rejectionReason: null }
     );
 
-    return lesson;
+    const createdVideoKey = extractFileKeyFromUrl(lesson.content?.videoUrl);
+    if (
+      type === 'video' &&
+      createdVideoKey &&
+      createdVideoKey.toLowerCase().endsWith('.mp4')
+    ) {
+      HlsPackagerService.schedulePackaging(lesson._id.toString());
+    }
+
+    return stripSensitiveLessonFields(lesson);
   }
 
-  static async updateLesson(lessonId: string, data: any) {
-    const currentLesson = await Lesson.findById(lessonId);
+  static async updateLesson(lessonId: string, data: any, userRole?: string) {
+    const currentLesson = await Lesson.findById(lessonId).select('+content.hlsKeyEnc');
     if (!currentLesson) throw Errors.notFound('Bài học');
+
+    const parentCourse = await Course.findById(currentLesson.courseId).select('_id status').lean();
+    assertCourseEditableByRole(parentCourse, userRole);
 
     const allowedFields = ['title', 'type', 'content', 'order', 'isPreview', 'isPublished'];
     const updateData: any = {};
@@ -300,31 +377,75 @@ export class LessonService {
       if (data[key] !== undefined) updateData[key] = data[key];
     }
 
+    const effectiveNextType = updateData.type || currentLesson.type;
+    const oldVideoKey = extractFileKeyFromUrl(currentLesson.content?.videoUrl);
+    let shouldResetHls = effectiveNextType !== 'video';
+    let shouldScheduleNewHls = false;
+
     if (updateData.content !== undefined) {
       const sanitized = sanitizeLessonContentPayload(updateData.content);
+      const targetCourseId = currentLesson.courseId.toString();
+      assertMediaKeyBelongsToCourse(sanitized?.videoUrl, targetCourseId, userRole);
+      assertMediaKeyBelongsToCourse(sanitized?.fileUrl, targetCourseId, userRole);
+      const incomingVideoKey = extractFileKeyFromUrl(sanitized.videoUrl);
+      const isSameVideo =
+        effectiveNextType === 'video' &&
+        ((sanitized.videoUrl === undefined && Boolean(currentLesson.content?.videoUrl)) ||
+          (sanitized.videoUrl === currentLesson.content?.videoUrl) ||
+          (oldVideoKey !== null && incomingVideoKey === oldVideoKey));
+
+      if (sanitized.videoUrl === undefined && isSameVideo && currentLesson.content?.videoUrl) {
+        sanitized.videoUrl = currentLesson.content.videoUrl;
+        if (sanitized.videoProvider === undefined && currentLesson.content?.videoProvider) {
+          sanitized.videoProvider = currentLesson.content.videoProvider;
+        }
+      }
+
       // Giữ lại videoDuration hoặc quizId hiện có nếu client cập nhật tiêu đề/metadata mà không gửi lại các trường này
       if (
-        (updateData.type || currentLesson.type) === 'video' &&
+        effectiveNextType === 'video' &&
         sanitized.videoDuration === undefined &&
         currentLesson.content?.videoDuration &&
-        sanitized.videoUrl &&
-        (sanitized.videoUrl === currentLesson.content?.videoUrl ||
-          (extractFileKeyFromUrl(sanitized.videoUrl) !== null &&
-            extractFileKeyFromUrl(sanitized.videoUrl) === extractFileKeyFromUrl(currentLesson.content?.videoUrl)))
+        isSameVideo
       ) {
         sanitized.videoDuration = currentLesson.content.videoDuration;
       }
+
+      // Bảo toàn hoặc reset metadata HLS AES-128 tùy theo video nguồn có thay đổi hay không
+      if (isSameVideo) {
+        sanitized.hlsUrl = currentLesson.content?.hlsUrl ?? null;
+        sanitized.hlsKeyEnc = currentLesson.content?.hlsKeyEnc ?? null;
+        sanitized.hlsIvHex = currentLesson.content?.hlsIvHex ?? null;
+        sanitized.hlsStatus = currentLesson.content?.hlsStatus ?? 'none';
+      } else {
+        shouldResetHls = true;
+        sanitized.hlsUrl = null;
+        sanitized.hlsKeyEnc = null;
+        sanitized.hlsIvHex = null;
+        sanitized.hlsStatus = 'none';
+        if (
+          effectiveNextType === 'video' &&
+          incomingVideoKey &&
+          incomingVideoKey.toLowerCase().endsWith('.mp4')
+        ) {
+          shouldScheduleNewHls = true;
+        }
+      }
+
       if (
-        (updateData.type || currentLesson.type) === 'quiz' &&
+        effectiveNextType === 'quiz' &&
         sanitized.quizId === undefined &&
         currentLesson.content?.quizId
       ) {
         sanitized.quizId = currentLesson.content.quizId;
       }
       updateData.content = sanitized;
+    } else if (effectiveNextType !== 'video' && currentLesson.content?.hlsUrl) {
+      updateData['content.hlsUrl'] = null;
+      updateData['content.hlsKeyEnc'] = null;
+      updateData['content.hlsIvHex'] = null;
+      updateData['content.hlsStatus'] = 'none';
     }
-
-    const effectiveNextType = updateData.type || currentLesson.type;
 
     if (effectiveNextType === 'quiz') {
       updateData.isPreview = false;
@@ -348,8 +469,13 @@ export class LessonService {
     );
 
     // Tự động dọn dẹp file cũ trên Cloudflare R2 / Server CHỈ KHI fileKey thực sự thay đổi (không bị lừa bởi ?token=...)
-    const oldVideoKey = extractFileKeyFromUrl(currentLesson.content?.videoUrl);
     const oldFileKey = extractFileKeyFromUrl(currentLesson.content?.fileUrl);
+
+    if (shouldResetHls && currentLesson.content?.hlsUrl) {
+      deletePrefixFromR2(`hls/${lessonId}`).catch((err) =>
+        console.error('[LessonService] Failed to clean old HLS prefix:', err)
+      );
+    }
 
     if (oldVideoKey) {
       const incomingVideoUrl = updateData.content?.videoUrl;
@@ -357,20 +483,13 @@ export class LessonService {
 
       if (effectiveNextType !== 'video') {
         if (!hasEnrolledStudents) {
-          deleteFileFromR2(oldVideoKey).catch((err) =>
-            console.error('[LessonService] Failed to clean old video after type change:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldVideoKey, { lessonId });
         }
       } else if (updateData.content !== undefined) {
         if (incomingVideoUrl && oldVideoKey !== newVideoKey) {
-          // Đổi sang video mới khác fileKey (hoặc chuyển từ file R2 sang link YouTube ngoài)
-          deleteFileFromR2(oldVideoKey).catch((err) =>
-            console.error('[LessonService] Failed to clean replaced video from R2:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldVideoKey, { lessonId });
         } else if (!incomingVideoUrl && !hasEnrolledStudents) {
-          deleteFileFromR2(oldVideoKey).catch((err) =>
-            console.error('[LessonService] Failed to clean removed video from R2:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldVideoKey, { lessonId });
         }
       }
     }
@@ -382,19 +501,13 @@ export class LessonService {
 
       if (!isDocCapableType) {
         if (!hasEnrolledStudents) {
-          deleteFileFromR2(oldFileKey).catch((err) =>
-            console.error('[LessonService] Failed to clean old document after type change:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldFileKey, { lessonId });
         }
       } else if (updateData.content !== undefined) {
         if (incomingFileUrl && oldFileKey !== newFileKey) {
-          deleteFileFromR2(oldFileKey).catch((err) =>
-            console.error('[LessonService] Failed to clean replaced document from R2:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldFileKey, { lessonId });
         } else if (!incomingFileUrl && !hasEnrolledStudents) {
-          deleteFileFromR2(oldFileKey).catch((err) =>
-            console.error('[LessonService] Failed to clean removed document from R2:', err)
-          );
+          await safeDeleteR2KeyIfUnreferenced(oldFileKey, { lessonId });
         }
       }
     }
@@ -410,39 +523,69 @@ export class LessonService {
       { status: 'draft', rejectionReason: null }
     );
 
-    return lesson;
+    if (shouldScheduleNewHls) {
+      HlsPackagerService.schedulePackaging(lesson._id.toString());
+    }
+
+    return stripSensitiveLessonFields(lesson);
   }
 
-  static async updateLessonMedia(lessonId: string, fileKey: string) {
-    const lesson = await Lesson.findById(lessonId);
+  static async updateLessonMedia(lessonId: string, fileKey: string, userRole?: string) {
+    const lesson = await Lesson.findById(lessonId).select('+content.hlsKeyEnc');
     if (!lesson) throw Errors.notFound('Bài học');
 
+    const parentCourse = await Course.findById(lesson.courseId).select('_id status').lean();
+    assertCourseEditableByRole(parentCourse, userRole);
+
     const cleanFileKey = normalizeInternalMediaUrl(fileKey) || fileKey;
+    assertMediaKeyBelongsToCourse(cleanFileKey, lesson.courseId.toString(), userRole);
     const incomingKey = extractFileKeyFromUrl(cleanFileKey) || cleanFileKey;
+    let scheduleHls = false;
 
     if (lesson.type === 'video') {
       const oldVideoKey = extractFileKeyFromUrl(lesson.content?.videoUrl);
       if (oldVideoKey && oldVideoKey !== incomingKey) {
-        deleteFileFromR2(oldVideoKey).catch(console.error);
+        await safeDeleteR2KeyIfUnreferenced(oldVideoKey, { lessonId });
+      }
+      if (!oldVideoKey || oldVideoKey !== incomingKey) {
+        if (lesson.content?.hlsUrl) {
+          deletePrefixFromR2(`hls/${lessonId}`).catch(console.error);
+        }
+        lesson.content.hlsUrl = null;
+        lesson.content.hlsKeyEnc = null;
+        lesson.content.hlsIvHex = null;
+        lesson.content.hlsStatus = 'none';
+        if (incomingKey.toLowerCase().endsWith('.mp4')) {
+          scheduleHls = true;
+        }
       }
       lesson.content.videoUrl = cleanFileKey;
       lesson.content.videoProvider = 'upload';
     } else if (lesson.type === 'document' || lesson.type === 'article' || lesson.type === 'text') {
       const oldDocKey = extractFileKeyFromUrl(lesson.content?.fileUrl);
       if (oldDocKey && oldDocKey !== incomingKey) {
-        deleteFileFromR2(oldDocKey).catch(console.error);
+        await safeDeleteR2KeyIfUnreferenced(oldDocKey, { lessonId });
       }
       lesson.content.fileUrl = cleanFileKey;
     }
 
     await lesson.save();
     await LessonService.recalculateCourseTotalDuration(lesson.courseId);
-    return lesson;
+    await resetCourseToDraftIfNeeded(parentCourse);
+
+    if (scheduleHls) {
+      HlsPackagerService.schedulePackaging(lesson._id.toString());
+    }
+
+    return stripSensitiveLessonFields(lesson);
   }
 
-  static async deleteLesson(lessonId: string) {
+  static async deleteLesson(lessonId: string, userRole?: string) {
     const lesson = await Lesson.findById(lessonId);
     if (!lesson) throw Errors.notFound('Bài học');
+
+    const parentCourse = await Course.findById(lesson.courseId).select('_id status').lean();
+    assertCourseEditableByRole(parentCourse, userRole);
 
     // Bảo vệ học viên đã ghi danh: không cho xóa cứng bài giảng của khóa học đã có người mua
     const enrolledCount = await Enrollment.countDocuments({
@@ -455,15 +598,18 @@ export class LessonService {
       );
     }
 
-    if (lesson.content?.videoUrl) {
-      deleteFileFromR2(lesson.content.videoUrl).catch((err) =>
-        console.error('[LessonService] Failed to delete lesson video from R2:', err)
+    const oldVideoKey = extractFileKeyFromUrl(lesson.content?.videoUrl);
+    if (oldVideoKey) {
+      await safeDeleteR2KeyIfUnreferenced(oldVideoKey, { lessonId });
+    }
+    if (lesson.content?.hlsUrl) {
+      deletePrefixFromR2(`hls/${lessonId}`).catch((err) =>
+        console.error('[LessonService] Failed to delete lesson HLS prefix from R2:', err)
       );
     }
-    if (lesson.content?.fileUrl) {
-      deleteFileFromR2(lesson.content.fileUrl).catch((err) =>
-        console.error('[LessonService] Failed to delete lesson document from R2:', err)
-      );
+    const oldFileKey = extractFileKeyFromUrl(lesson.content?.fileUrl);
+    if (oldFileKey) {
+      await safeDeleteR2KeyIfUnreferenced(oldFileKey, { lessonId });
     }
 
     const quizzes = await Quiz.find({ lessonId: lesson._id }).select('_id').lean();

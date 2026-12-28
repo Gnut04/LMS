@@ -86,7 +86,7 @@ describe('Integration: Video Progress, Quiz Grading & Instructor Payouts', () =>
       userId: student._id,
       courseId: course._id,
       status: 'active',
-      price: 1000000, // Instructor gets 80% = 800,000 VND
+      price: 1000000, // Instructor gets 95% = 950,000 VND (5% platform fee = 50,000 VND)
     });
 
     // 1. Update video resume progress
@@ -177,12 +177,15 @@ describe('Integration: Video Progress, Quiz Grading & Instructor Payouts', () =>
       .set('Authorization', `Bearer ${stuTok}`);
     expect(stuPayout.status).toBe(403);
 
-    // Instructor analytics should reflect 80% of 1,000,000 = 800,000 available
+    // Instructor analytics should reflect 95% of 1,000,000 = 950,000 available (5% platform fee = 50,000)
     const analyticsRes = await request(app)
       .get('/api/v1/payouts/instructor/analytics')
       .set('Authorization', `Bearer ${instTok}`);
     expect(analyticsRes.status).toBe(200);
-    expect(analyticsRes.body.data.availableBalance).toBe(800000);
+    expect(analyticsRes.body.data.instructorShareRate).toBe(0.95);
+    expect(analyticsRes.body.data.platformFeeRate).toBe(0.05);
+    expect(analyticsRes.body.data.totalPlatformFee).toBe(50000);
+    expect(analyticsRes.body.data.availableBalance).toBe(950000);
 
     const bankInfo = {
       bankName: 'MB Bank',
@@ -197,11 +200,11 @@ describe('Integration: Video Progress, Quiz Grading & Instructor Payouts', () =>
       .send({ amount: 100000, bankInfo });
     expect(tooSmallRes.status).toBeGreaterThanOrEqual(400);
 
-    // Amount > availableBalance -> rejected
+    // Amount > availableBalance (950,000) -> rejected
     const tooLargeRes = await request(app)
       .post('/api/v1/payouts/instructor/request')
       .set('Authorization', `Bearer ${instTok}`)
-      .send({ amount: 900000, bankInfo });
+      .send({ amount: 960000, bankInfo });
     expect(tooLargeRes.status).toBeGreaterThanOrEqual(400);
 
     // Valid payout request (500,000 VND)

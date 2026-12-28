@@ -1,4 +1,11 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
+} from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import https from 'https';
@@ -375,9 +382,10 @@ export const extractFileKeyFromUrl = (url?: string): string | null => {
     return key || null;
   }
 
-  // Nếu lưu dạng key thuần (e.g. videos/..., courses/..., documents/..., thumbnails/..., avatars/...)
+  // Nếu lưu dạng key thuần (e.g. videos/..., hls/..., courses/..., documents/..., thumbnails/..., avatars/...)
   if (
     cleanUrl.startsWith('videos/') ||
+    cleanUrl.startsWith('hls/') ||
     cleanUrl.startsWith('uploads/') ||
     cleanUrl.startsWith('courses/') ||
     cleanUrl.startsWith('documents/') ||
@@ -445,6 +453,120 @@ export const deleteFileFromR2 = async (fileKeyOrUrl?: string) => {
     }
   } catch (err: any) {
     console.warn(`[Storage] Could not delete local file (${err.message}): ${fileKey}`);
+  }
+};
+
+/**
+ * Upload một file từ ổ đĩa tạm lên Cloudflare R2 theo đúng fileKey cố định (dùng cho HLS .m3u8 & .ts),
+ * tự động fallback lưu vào uploads/<fileKey> ở môi trường dev/test khi R2 chưa cấu hình.
+ */
+export const uploadFileToR2ByKey = async (
+  rawFileKey: string,
+  localSourcePath: string,
+  contentType: string
+) => {
+  const fileKey = sanitizeStorageFileKey(rawFileKey);
+  if (!fileKey) {
+    const err: any = new Error('Invalid storage fileKey');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  try {
+    if (isR2Configured()) {
+      const stat = await fs.promises.stat(localSourcePath);
+      const readStream = fs.createReadStream(localSourcePath);
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: fileKey,
+          Body: readStream,
+          ContentLength: stat.size,
+          ContentType: contentType,
+        })
+      );
+    } else {
+      throw new Error('R2 credentials not configured');
+    }
+  } catch (err: any) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`Cloud storage upload by key failed in production: ${err.message}`);
+    }
+
+    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    const destPath = path.resolve(uploadsRoot, fileKey);
+    if (!destPath.startsWith(uploadsRoot + path.sep)) {
+      const pErr: any = new Error('Forbidden path traversal');
+      pErr.statusCode = 403;
+      throw pErr;
+    }
+
+    await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+    await fs.promises.copyFile(localSourcePath, destPath);
+  }
+
+  return {
+    fileKey,
+    url: `/api/v1/media/${fileKey}`,
+    contentType,
+  };
+};
+
+/**
+ * Xóa toàn bộ object thuộc một prefix (ví dụ hls/<lessonId>/) trên cả Cloudflare R2 và ổ đĩa cục bộ
+ */
+export const deletePrefixFromR2 = async (rawPrefix?: string) => {
+  if (!rawPrefix || typeof rawPrefix !== 'string') return;
+
+  const trimmed = rawPrefix.trim().replace(/\/+$/, '');
+  const cleanPrefix = sanitizeStorageFileKey(trimmed);
+  if (!cleanPrefix) return;
+
+  const prefixWithSlash = `${cleanPrefix}/`;
+
+  if (isR2Configured()) {
+    try {
+      let continuationToken: string | undefined;
+      do {
+        const listRes = await s3Client.send(
+          new ListObjectsV2Command({
+            Bucket: R2_BUCKET_NAME,
+            Prefix: prefixWithSlash,
+            ContinuationToken: continuationToken,
+          })
+        );
+
+        const keys = (listRes.Contents || [])
+          .map((item) => item.Key)
+          .filter((k): k is string => Boolean(k));
+
+        if (keys.length > 0) {
+          await s3Client.send(
+            new DeleteObjectsCommand({
+              Bucket: R2_BUCKET_NAME,
+              Delete: {
+                Objects: keys.map((Key) => ({ Key })),
+                Quiet: true,
+              },
+            })
+          );
+        }
+
+        continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+      } while (continuationToken);
+    } catch (err: any) {
+      console.warn(`[Storage] Could not delete prefix from R2 (${err.message}): ${prefixWithSlash}`);
+    }
+  }
+
+  try {
+    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    const localDir = path.resolve(uploadsRoot, cleanPrefix);
+    if (localDir.startsWith(uploadsRoot + path.sep) && fs.existsSync(localDir)) {
+      await fs.promises.rm(localDir, { recursive: true, force: true });
+    }
+  } catch (err: any) {
+    console.warn(`[Storage] Could not delete local prefix (${err.message}): ${prefixWithSlash}`);
   }
 };
 

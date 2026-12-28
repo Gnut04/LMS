@@ -299,7 +299,16 @@ export function AdminCategories() {
                     ? `${course.instructorId.profile.firstName} ${course.instructorId.profile.lastName || ''}`.trim()
                     : course.instructorId?.email?.split('@')[0] || 'Giảng viên';
 
-                  const isPublished = course.status === 'published';
+                  const statusMeta =
+                    course.status === 'published'
+                      ? { label: 'Đã xuất bản', cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200' }
+                      : course.status === 'pending_review'
+                      ? { label: 'Chờ duyệt', cls: 'bg-amber-50 text-amber-700 border border-amber-300' }
+                      : course.status === 'rejected'
+                      ? { label: 'Bị từ chối', cls: 'bg-red-50 text-red-700 border border-red-200' }
+                      : course.status === 'archived'
+                      ? { label: 'Đã lưu trữ', cls: 'bg-purple-50 text-purple-700 border border-purple-200' }
+                      : { label: 'Bản nháp', cls: 'bg-slate-100 text-slate-500 border border-slate-200' };
 
                   return (
                     <div
@@ -357,13 +366,9 @@ export function AdminCategories() {
                               : new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(course.price)}
                           </span>
                           <span
-                            className={`inline-block text-[9px] font-bold px-1.5 py-0.2 rounded-md ${
-                              isPublished
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-500 border border-slate-200'
-                            }`}
+                            className={`inline-block text-[9px] font-bold px-1.5 py-0.2 rounded-md ${statusMeta.cls}`}
                           >
-                            {isPublished ? 'Đã xuất bản' : 'Bản nháp'}
+                            {statusMeta.label}
                           </span>
                         </div>
 

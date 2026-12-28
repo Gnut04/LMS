@@ -9,7 +9,7 @@
  * 6. Student gets Signed Video Stream URL -> streams HTTP 206 -> saves video progress -> completes lesson
  * 7. Student takes Final Quiz (>= 90%) -> course reaches 100% completed
  * 8. Student submits Review & Q&A Discussion
- * 9. Instructor checks 80/20 revenue -> requests Payout -> Admin processes Payout
+ * 9. Instructor checks 95/5 revenue -> requests Payout -> Admin processes Payout
  */
 import fs from 'fs';
 import path from 'path';
@@ -273,18 +273,18 @@ describe('E2E: Full LMS User Journey', () => {
       .send({ courseId, content: 'Cho em hoi ve Docker Compose a?' });
     expect(qaRes.status).toBe(201);
 
-    // 9. Instructor checks 80/20 analytics (800,000 VND) -> Payout Request -> Admin approves
+    // 9. Instructor checks 95/5 analytics (950,000 VND) -> Payout Request -> Admin approves
     const analytics = await request(app)
       .get('/api/v1/payouts/instructor/analytics')
       .set('Authorization', `Bearer ${instToken}`);
     expect(analytics.status).toBe(200);
-    expect(analytics.body.data.availableBalance).toBe(800000);
+    expect(analytics.body.data.availableBalance).toBe(950000);
 
     const payoutReq = await request(app)
       .post('/api/v1/payouts/instructor/request')
       .set('Authorization', `Bearer ${instToken}`)
       .send({
-        amount: 800000,
+        amount: 950000,
         bankInfo: { bankName: 'MB Bank', accountNumber: '0363556904', accountHolderName: 'GV E2E' },
       });
     expect(payoutReq.status).toBe(201);

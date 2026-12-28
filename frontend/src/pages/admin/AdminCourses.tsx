@@ -19,7 +19,8 @@ import {
   Layers,
   X,
   ExternalLink,
-  Ban
+  Ban,
+  Archive
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -56,7 +57,7 @@ export function AdminCourses() {
   const categories: Category[] = (categoriesData as any)?.data || [];
 
   // Fetch danh sách khóa học (chu kỳ 30s tránh chạm ngưỡng Rate Limit 429)
-  const { data, isLoading, refetch: refetchAdminCourses } = useQuery({
+  const { data, isLoading, isFetching, refetch: refetchAdminCourses } = useQuery({
     queryKey: ['admin-courses', debouncedSearch, selectedStatus, selectedCategory, page],
     queryFn: () =>
       adminService.getCourses({
@@ -74,6 +75,13 @@ export function AdminCourses() {
   const courses: AdminCourseItem[] = responseData?.courses || [];
   const pendingCount = responseData?.pendingCount || 0;
   const pagination = responseData?.pagination || { total: 0, totalPages: 1 };
+  const serverTotalPages = responseData?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   // Fetch syllabus cho preview modal
   const { data: syllabusData, isLoading: isLoadingSyllabus } = useQuery({
@@ -169,6 +177,7 @@ export function AdminCourses() {
     { id: 'published', label: 'Đã xuất bản' },
     { id: 'draft', label: 'Bản nháp' },
     { id: 'rejected', label: 'Bị từ chối' },
+    { id: 'archived', label: 'Đã lưu trữ' },
   ];
 
   return (
@@ -288,6 +297,7 @@ export function AdminCourses() {
                   const isPending = course.status === 'pending_review';
                   const isPublished = course.status === 'published';
                   const isRejected = course.status === 'rejected';
+                  const isArchived = course.status === 'archived';
 
                   return (
                     <tr key={course._id} className="hover:bg-slate-50/80 transition-colors">
@@ -360,6 +370,10 @@ export function AdminCourses() {
                               </p>
                             )}
                           </div>
+                        ) : isArchived ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                            <Archive className="w-3 h-3" /> Đã lưu trữ
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
                             Bản nháp

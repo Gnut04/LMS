@@ -7,16 +7,17 @@
 import { useEffect } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { 
-  CheckCircle2, 
-  XCircle, 
-  ArrowRight, 
-  RotateCcw 
+import {
+  CheckCircle2,
+  XCircle,
+  ArrowRight,
+  RotateCcw,
 } from 'lucide-react';
 
 import { Header } from '@/components/Header';
 import { Button } from '@/components/ui/button';
 import { orderService } from '@/services/order.service';
+import { parseErrorMessage } from '@/services/api';
 import { queryClient } from '@/lib/queryClient';
 
 export function VnpayPaymentReturn() {
@@ -31,29 +32,39 @@ export function VnpayPaymentReturn() {
   const transId = searchParams.get('vnp_TransactionNo');
   const bankCode = searchParams.get('vnp_BankCode');
 
-  const isSuccessCode = responseCode === '00';
-
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['vnpay-verify-return', orderId, responseCode],
     queryFn: () => orderService.verifyReturn('vnpay', queryParamsObj),
     enabled: Boolean(orderId),
     staleTime: Infinity,
+    retry: false,
   });
 
-  // Khi thanh toán thành công, cập nhật cache ghi danh
+  const isVerifiedSuccess = Boolean(data?.data?.success) && !isError;
+
+  // Khi thanh toán đã được Backend đối soát chữ ký & số tiền thành công, cập nhật cache
   useEffect(() => {
-    if (data?.data?.success && data?.data?.course?._id) {
-      queryClient.setQueryData(['course-enrollment', data.data.course._id], {
+    const courseId = data?.data?.course?._id;
+    if (isVerifiedSuccess && courseId) {
+      queryClient.setQueryData(['course-enrollment', courseId], {
         success: true,
-        data: { isEnrolled: true }
+        data: { isEnrolled: true },
       });
-      queryClient.invalidateQueries({ queryKey: ['course-enrollment', data.data.course._id] });
+      queryClient.invalidateQueries({ queryKey: ['course-enrollment', courseId] });
+      queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
+      queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
       queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
     }
-  }, [data]);
+  }, [isVerifiedSuccess, data]);
 
   const course = data?.data?.course;
   const courseSlug = course?.slug;
+  const failureMessage =
+    data?.data?.message ||
+    parseErrorMessage(error) ||
+    'Giao dịch qua VNPAY không thành công, chữ ký không hợp lệ hoặc bạn đã hủy giao dịch.';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
@@ -61,18 +72,15 @@ export function VnpayPaymentReturn() {
 
       <main className="flex-1 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
         <div className="max-w-md w-full mx-auto">
-          
           {isLoading ? (
             <div className="bg-white border border-slate-200/90 py-12 px-6 rounded-2xl shadow-xs text-center space-y-4">
               <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
               <h2 className="text-base font-bold text-slate-900">Đang xác thực giao dịch VNPAY...</h2>
-              <p className="text-xs text-slate-500">Vui lòng chờ trong giây lát trong khi hệ thống kết nối với cổng VNPAY.</p>
+              <p className="text-xs text-slate-500">Vui lòng chờ trong giây lát trong khi hệ thống đối soát chữ ký bảo mật VNPAY.</p>
             </div>
-          ) : isSuccessCode && (data?.data?.success || !isError) ? (
-            /* ── GIAO DỊCH THÀNH CÔNG ── */
+          ) : isVerifiedSuccess ? (
+            /* ── GIAO DỊCH ĐÃ ĐƯỢC BACKEND XÁC NHẬN THÀNH CÔNG ── */
             <div className="bg-white border border-slate-200/90 p-6 sm:p-8 rounded-2xl shadow-xs space-y-6">
-              
-              {/* Header Icon */}
               <div className="text-center space-y-2">
                 <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto ring-8 ring-emerald-50/50">
                   <CheckCircle2 className="w-9 h-9" />
@@ -85,7 +93,6 @@ export function VnpayPaymentReturn() {
                 </p>
               </div>
 
-              {/* Order Details Card */}
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/60 space-y-2.5 text-xs">
                 {course && (
                   <div className="flex justify-between items-start pb-2.5 border-b border-slate-200/60">
@@ -130,7 +137,6 @@ export function VnpayPaymentReturn() {
                 )}
               </div>
 
-              {/* Action Buttons */}
               <div className="space-y-2.5">
                 {courseSlug ? (
                   <Button
@@ -159,7 +165,6 @@ export function VnpayPaymentReturn() {
           ) : (
             /* ── GIAO DỊCH THẤT BẠI HOẶC BỊ HỦY ── */
             <div className="bg-white border border-slate-200/90 p-6 sm:p-8 rounded-2xl shadow-xs space-y-6">
-              
               <div className="text-center space-y-2">
                 <div className="w-16 h-16 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto ring-8 ring-rose-50/50">
                   <XCircle className="w-9 h-9" />
@@ -167,12 +172,9 @@ export function VnpayPaymentReturn() {
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                   Thanh toán chưa hoàn tất
                 </h1>
-                <p className="text-xs text-slate-500">
-                  Giao dịch qua VNPAY không thành công hoặc bạn đã hủy giao dịch.
-                </p>
+                <p className="text-xs text-slate-500">{failureMessage}</p>
               </div>
 
-              {/* Action Buttons */}
               <div className="space-y-2.5 pt-2">
                 <Button
                   onClick={() => navigate(courseSlug ? `/courses/${courseSlug}` : '/explore')}
@@ -182,10 +184,10 @@ export function VnpayPaymentReturn() {
                 </Button>
 
                 <Link
-                  to="/"
+                  to="/my-orders"
                   className="block text-center text-xs font-semibold text-slate-600 hover:text-slate-900 py-1"
                 >
-                  Về trang chủ
+                  Xem Lịch sử đơn hàng
                 </Link>
               </div>
             </div>

@@ -14,18 +14,38 @@ import {
 } from '../payment.interface';
 import { logger } from '../../../utils/logger';
 
+function timingSafeEqualHex(provided: unknown, expectedHex: string): boolean {
+  if (typeof provided !== 'string') return false;
+  const a = provided.trim().toLowerCase();
+  const b = expectedHex.trim().toLowerCase();
+  if (!a || a.length !== b.length) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export class MomoGateway implements IPaymentGateway {
   readonly name = 'momo';
 
   private get partnerCode(): string {
+    if (process.env.NODE_ENV === 'production') {
+      return (process.env.MOMO_PARTNER_CODE || '').trim();
+    }
     return process.env.MOMO_PARTNER_CODE || 'MOMOBKUN20180529';
   }
 
   private get accessKey(): string {
+    if (process.env.NODE_ENV === 'production') {
+      return (process.env.MOMO_ACCESS_KEY || '').trim();
+    }
     return process.env.MOMO_ACCESS_KEY || 'klm05TvNBzhg7h7j';
   }
 
   private get secretKey(): string {
+    if (process.env.NODE_ENV === 'production') {
+      return (process.env.MOMO_SECRET_KEY || '').trim();
+    }
     return process.env.MOMO_SECRET_KEY || 'at67qH6mk8w5Y1nAyMoYKMWACiEi2bsa';
   }
 
@@ -45,6 +65,10 @@ export class MomoGateway implements IPaymentGateway {
    * Tạo giao dịch MoMo
    */
   async createPayment(params: PaymentRequest): Promise<PaymentResult> {
+    if (!this.partnerCode || !this.accessKey || !this.secretKey) {
+      throw new Error('Cấu hình MOMO_PARTNER_CODE / MOMO_ACCESS_KEY / MOMO_SECRET_KEY chưa được thiết lập trên Production.');
+    }
+
     const {
       orderId,
       amount,
@@ -127,6 +151,19 @@ export class MomoGateway implements IPaymentGateway {
    */
   async verifyIpn(body: any): Promise<IpnVerificationResult> {
     try {
+      if (!this.accessKey || !this.secretKey) {
+        logger.error('[MomoGateway] MOMO_ACCESS_KEY hoặc MOMO_SECRET_KEY chưa được cấu hình trên Production — từ chối IPN');
+        return {
+          isValid: false,
+          isSuccess: false,
+          orderId: body?.orderId || '',
+          transactionId: '',
+          amount: 0,
+          message: 'MoMo credentials are not configured',
+          raw: body,
+        };
+      }
+
       const {
         partnerCode,
         orderId,
@@ -164,7 +201,7 @@ export class MomoGateway implements IPaymentGateway {
         .update(rawSignature)
         .digest('hex');
 
-      const isValid = expectedSignature === signature;
+      const isValid = timingSafeEqualHex(signature, expectedSignature);
       const isSuccess = isValid && Number(resultCode) === 0;
 
       return {

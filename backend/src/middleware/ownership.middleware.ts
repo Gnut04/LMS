@@ -127,17 +127,28 @@ export const isEnrolled = async (
       res.status(404).json({ error: 'Lesson not found' }); return;
     }
 
-    if (lesson.isPreview) {
+    // Admins bypass all checks immediately
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'super_admin')) {
       return next();
+    }
+
+    // Preview lesson: only open publicly if parent course is published (or requester is course owner)
+    if (lesson.isPreview) {
+      const previewCourse = await Course.findById(lesson.courseId);
+      const isOwner = Boolean(
+        req.user && previewCourse && previewCourse.instructorId?.toString() === req.user.userId
+      );
+      if (isOwner || previewCourse?.status === 'published') {
+        return next();
+      }
+      if (!req.user) {
+        res.status(401).json({ error: 'Please login to view this lesson' }); return;
+      }
+      res.status(403).json({ error: 'Course is not published' }); return;
     }
 
     if (!req.user) {
       res.status(401).json({ error: 'Please login to view this lesson' }); return;
-    }
-
-    // Admins and instructors of the course can bypass enrollment check
-    if (req.user.role === 'admin' || req.user.role === 'super_admin') {
-      return next();
     }
 
     const course = await Course.findById(lesson.courseId);
@@ -145,10 +156,12 @@ export const isEnrolled = async (
       return next();
     }
 
+    const now = new Date();
     const enrollment = await Enrollment.findOne({
       userId: req.user.userId,
       courseId: lesson.courseId,
-      status: { $in: ['active', 'completed'] }
+      status: { $in: ['active', 'completed'] },
+      $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
     });
 
     if (!enrollment) {

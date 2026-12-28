@@ -1,21 +1,28 @@
+import { Types } from 'mongoose';
 import { Enrollment } from './enrollment.model';
 import { Progress } from '../progress/progress.model';
 import { Course } from '../courses/course.model';
 import { Lesson } from '../lessons/lesson.model';
+import { Errors } from '../../common/errors/AppError';
+
+export interface MarkLessonDoneOptions {
+  allowQuizSystemMark?: boolean;
+  forceCompleted?: boolean;
+}
 
 export class EnrollmentService {
   /**
    * Lấy danh sách các khóa học mà học viên đã ghi danh (kèm tiến độ %)
    */
   static async getMyCourses(userId: string) {
-    const enrollments = await Enrollment.find({ 
-      userId, 
-      status: { $in: ['active', 'completed'] } 
+    const enrollments = await Enrollment.find({
+      userId,
+      status: { $in: ['active', 'completed'] },
     })
       .populate({
         path: 'courseId',
         select: 'title slug thumbnail shortDescription totalLessons level',
-        populate: { path: 'instructorId', select: 'profile.firstName profile.lastName avatar' }
+        populate: { path: 'instructorId', select: 'profile.firstName profile.lastName avatar' },
       })
       .sort({ lastAccessedAt: -1, enrolledAt: -1 })
       .lean();
@@ -33,7 +40,8 @@ export class EnrollmentService {
         });
 
         const totalLessons = course.totalLessons || 0;
-        const percentage = totalLessons > 0 ? Math.min(100, Math.round((completedCount / totalLessons) * 100)) : 0;
+        const percentage =
+          totalLessons > 0 ? Math.min(100, Math.round((completedCount / totalLessons) * 100)) : 0;
         const isCompleted = totalLessons > 0 && completedCount >= totalLessons;
 
         return {
@@ -60,48 +68,79 @@ export class EnrollmentService {
       return true;
     }
 
+    if (!Types.ObjectId.isValid(courseId)) {
+      return false;
+    }
+
     const course = await Course.findById(courseId);
     if (course && course.instructorId.toString() === userId) {
       return true;
     }
 
-    const enrollment = await Enrollment.findOne({ 
-      userId, 
-      courseId, 
-      status: { $in: ['active', 'completed'] } 
+    const enrollment = await Enrollment.findOne({
+      userId,
+      courseId,
+      status: { $in: ['active', 'completed'] },
     });
     return !!enrollment;
   }
 
   /**
-   * Lấy chi tiết tiến độ học tập của học viên trong khóa học
+   * Lấy chi tiết tiến độ học tập của học viên trong khóa học (kèm trạng thái mở khóa Quiz)
    */
   static async getCourseProgress(userId: string, courseId: string, role?: string) {
-    const course = await Course.findById(courseId);
-    const isOwner = course && course.instructorId.toString() === userId;
+    if (!Types.ObjectId.isValid(courseId)) {
+      throw Errors.badRequest('ID khóa học không hợp lệ');
+    }
+
+    const course = await Course.findById(courseId).lean();
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+
+    const isOwner = course.instructorId.toString() === userId;
     const isAdmin = role === 'admin' || role === 'super_admin';
 
     let enrollment: any = null;
     if (!isOwner && !isAdmin) {
-      enrollment = await Enrollment.findOne({ 
-        userId, 
-        courseId, 
-        status: { $in: ['active', 'completed'] } 
+      enrollment = await Enrollment.findOne({
+        userId,
+        courseId,
+        status: { $in: ['active', 'completed'] },
       });
-      if (!enrollment) throw new Error('You are not enrolled in this course');
+      if (!enrollment) {
+        throw Errors.forbidden('Bạn chưa đăng ký khóa học này');
+      }
     } else {
       enrollment = await Enrollment.findOne({ userId, courseId });
     }
 
-    const progressRecords = await Progress.find({ userId, courseId });
+    const [courseLessons, progressRecords] = await Promise.all([
+      Lesson.find({ courseId }).select('_id type').lean(),
+      Progress.find({ userId, courseId }),
+    ]);
+
+    const validLessonIdSet = new Set(courseLessons.map((l) => l._id.toString()));
 
     const completedLessonIds = progressRecords
-      .filter((p) => p.completed)
+      .filter((p) => {
+        if (!p.completed) return false;
+        return validLessonIdSet.size === 0 || validLessonIdSet.has(p.lessonId.toString());
+      })
       .map((p) => p.lessonId.toString());
 
-    const totalLessons = course?.totalLessons || 0;
+    const completedSet = new Set(completedLessonIds);
+    const nonQuizLessons = courseLessons.filter((l) => l.type !== 'quiz');
+    const nonQuizTotalLessons = nonQuizLessons.length;
+    const nonQuizCompletedCount = nonQuizLessons.filter((l) =>
+      completedSet.has(l._id.toString())
+    ).length;
+    const canTakeQuiz = nonQuizTotalLessons === 0 || nonQuizCompletedCount >= nonQuizTotalLessons;
+
+    const totalLessons = courseLessons.length || course.totalLessons || 0;
     const completedCount = completedLessonIds.length;
-    const percentage = totalLessons > 0 ? Math.min(100, Math.round((completedCount / totalLessons) * 100)) : 0;
+    const percentage =
+      totalLessons > 0 ? Math.min(100, Math.round((completedCount / totalLessons) * 100)) : 0;
 
     return {
       courseId,
@@ -109,22 +148,54 @@ export class EnrollmentService {
       totalLessons,
       completedCount,
       percentage,
+      nonQuizTotalLessons,
+      nonQuizCompletedCount,
+      canTakeQuiz,
       progressRecords,
       lastAccessedAt: enrollment?.lastAccessedAt || new Date(),
     };
   }
 
   /**
-   * Cập nhật tiến độ: Bật/Tắt trạng thái hoàn thành của 1 bài học (Toggle)
+   * Cập nhật tiến độ: Học viên tự tích/bỏ tích trạng thái hoàn thành của 1 bài học nội dung
+   * (Riêng bài Quiz chỉ hệ thống QuizService.submitQuiz khi đạt điểm mới được phép đánh dấu hoàn thành).
    */
-  static async markLessonAsDone(userId: string, courseId: string, lessonId: string, role?: string) {
+  static async markLessonAsDone(
+    userId: string,
+    courseId: string,
+    lessonId: string,
+    role?: string,
+    options?: MarkLessonDoneOptions
+  ) {
+    if (!Types.ObjectId.isValid(courseId) || !Types.ObjectId.isValid(lessonId)) {
+      throw Errors.badRequest('ID khóa học hoặc bài học không hợp lệ');
+    }
+
+    const [course, lesson] = await Promise.all([
+      Course.findById(courseId),
+      Lesson.findOne({ _id: lessonId, courseId }).select('_id type').lean(),
+    ]);
+
+    if (!course) {
+      throw Errors.notFound('Khóa học');
+    }
+    if (!lesson) {
+      throw Errors.notFound('Bài học');
+    }
+
+    if (lesson.type === 'quiz' && !options?.allowQuizSystemMark) {
+      throw Errors.forbidden(
+        'Không thể tự đánh dấu hoàn thành bài kiểm tra. Bạn cần nộp bài và đạt điểm yêu cầu.'
+      );
+    }
+
     const isAdmin = role === 'admin' || role === 'super_admin';
 
     // 1. Kiểm tra enrollment (hoặc auto-enroll nếu là admin)
-    let enrollment = await Enrollment.findOne({ 
-      userId, 
-      courseId, 
-      status: { $in: ['active', 'completed'] } 
+    let enrollment = await Enrollment.findOne({
+      userId,
+      courseId,
+      status: { $in: ['active', 'completed'] },
     });
 
     if (!enrollment) {
@@ -138,47 +209,62 @@ export class EnrollmentService {
           lastAccessedAt: new Date(),
         });
       } else {
-        throw new Error('You are not enrolled in this course');
+        throw Errors.forbidden('Bạn chưa đăng ký khóa học này');
       }
     }
 
-    // 2. Kiểm tra trạng thái hiện tại để toggle
+    // 2. Xác định trạng thái hoàn thành mới (idempotent khi forceCompleted=true, ngược lại toggle)
     const existingProgress = await Progress.findOne({ userId, courseId, lessonId });
     const isCurrentlyCompleted = existingProgress?.completed || false;
-    const nextCompletedState = !isCurrentlyCompleted;
+    const nextCompletedState =
+      options?.forceCompleted === true ? true : !isCurrentlyCompleted;
 
+    // Bảo toàn videoProgress & lastPosition đã lưu, chỉ cập nhật completed / completedAt
     const progress = await Progress.findOneAndUpdate(
       { userId, courseId, lessonId },
-      { 
-        completed: nextCompletedState, 
-        completedAt: nextCompletedState ? new Date() : null,
-        videoProgress: nextCompletedState ? 100 : 0
+      {
+        $set: {
+          completed: nextCompletedState,
+          completedAt: nextCompletedState ? existingProgress?.completedAt || new Date() : null,
+        },
+        $setOnInsert: {
+          videoProgress: 0,
+          lastPosition: 0,
+        },
       },
       { new: true, upsert: true }
     );
 
-    // 3. Cập nhật lastAccessedAt của Enrollment
+    // 3. Cập nhật lastAccessedAt & trạng thái hoàn thành tổng thể của khóa học dựa trên bài học thực tế
     enrollment.lastAccessedAt = new Date();
 
-    // 4. Cập nhật trạng thái hoàn thành tổng thể của khóa học
-    const course = await Course.findById(courseId);
-    if (course && course.totalLessons > 0) {
-      const completedLessons = await Progress.countDocuments({ userId, courseId, completed: true });
-      if (completedLessons >= course.totalLessons) {
-        enrollment.completedAt = new Date();
+    const courseLessons = await Lesson.find({ courseId }).select('_id').lean();
+    const validLessonIds = courseLessons.map((l) => l._id);
+    const validTotalLessons = validLessonIds.length;
+
+    if (validTotalLessons > 0) {
+      const completedValidCount = await Progress.countDocuments({
+        userId,
+        courseId,
+        lessonId: { $in: validLessonIds },
+        completed: true,
+      });
+      if (completedValidCount >= validTotalLessons) {
+        enrollment.completedAt = enrollment.completedAt || new Date();
         enrollment.status = 'completed';
       } else {
         enrollment.completedAt = null as any;
         enrollment.status = 'active';
       }
-      await enrollment.save();
     }
+    await enrollment.save();
 
     return progress;
   }
 
   /**
-   * Lưu vị trí thời gian xem video hiện tại (lastPosition giây & % videoProgress)
+   * Lưu vị trí thời gian xem video hiện tại (lastPosition giây & % videoProgress).
+   * Tuyệt đối KHÔNG tự động đặt completed = true kể cả khi xem đạt 100%.
    */
   static async updateVideoProgress(
     userId: string,
@@ -188,9 +274,20 @@ export class EnrollmentService {
     duration?: number,
     role?: string
   ) {
-    const course = await Course.findById(courseId).select('instructorId totalLessons').lean();
+    if (!Types.ObjectId.isValid(courseId) || !Types.ObjectId.isValid(lessonId)) {
+      throw Errors.badRequest('ID khóa học hoặc bài học không hợp lệ');
+    }
+
+    const [course, lesson] = await Promise.all([
+      Course.findById(courseId).select('instructorId totalLessons').lean(),
+      Lesson.findOne({ _id: lessonId, courseId }).select('_id').lean(),
+    ]);
+
     if (!course) {
-      throw new Error('Course not found');
+      throw Errors.notFound('Khóa học');
+    }
+    if (!lesson) {
+      throw Errors.notFound('Bài học');
     }
 
     const isOwner = course.instructorId.toString() === userId;
@@ -203,7 +300,7 @@ export class EnrollmentService {
         status: { $in: ['active', 'completed'] },
       });
       if (!enrollment) {
-        throw new Error('You are not enrolled in this course');
+        throw Errors.forbidden('Bạn chưa đăng ký khóa học này');
       }
       enrollment.lastAccessedAt = new Date();
       await enrollment.save();

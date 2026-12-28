@@ -86,8 +86,8 @@ export class ReviewService {
 
     const [reviews, total, allReviews] = await Promise.all([
       Review.find({ courseId })
-        .populate('userId', 'profile.firstName profile.lastName avatar email role')
-        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
+        .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(Number(limit))
@@ -214,9 +214,9 @@ export class ReviewService {
 
     const [reviews, total] = await Promise.all([
       Review.find(filter)
-        .populate('userId', 'profile.firstName profile.lastName avatar email role')
+        .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
         .populate('courseId', 'title slug thumbnail')
-        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -301,9 +301,9 @@ export class ReviewService {
     }
 
     const populated = await Review.findById(review._id)
-      .populate('userId', 'profile.firstName profile.lastName avatar email role')
+      .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
       .populate('courseId', 'title slug thumbnail')
-      .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName avatar role')
+      .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
       .lean();
 
     return populated;

@@ -9,7 +9,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { env } from '../config/env';
 
-function getMediaSecret(): string {
+export function getMediaSecret(): string {
   const configured = env.MEDIA_STREAM_SECRET || process.env.MEDIA_STREAM_SECRET;
   if (configured && configured.length >= 32) {
     return configured;
@@ -31,6 +31,8 @@ export interface MediaTokenPayload {
   cid: string;               // courseId
   fk: string;                // fileKey gốc của bài học
   hd?: string;               // Thư mục HLS hợp lệ (chỉ có khi fk là .m3u8)
+  sid?: string;              // sessionId (_id của bản ghi RefreshToken) để thu hồi quyền 0 giây
+  cb?: boolean;              // cookieBound: ràng buộc với HttpOnly cookie / Bearer phiên hiện tại
   pur: 'video_stream';       // Mục đích sử dụng cố định
   exp: number;               // Thời điểm hết hạn (Unix timestamp giây)
 }
@@ -81,10 +83,13 @@ export function isProtectedVideoResource(fileKey: string): boolean {
   if (videoExtensions.some((ext) => lower.endsWith(ext))) {
     return true;
   }
-  if (lower.startsWith('videos/') || lower.startsWith('courses/')) {
-    // Trong thư mục courses/, ảnh thumbnail (.jpg, .png, .webp) có thể hiển thị công khai,
-    // nhưng video/tài liệu bài học phải được bảo vệ
-    const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg'];
+  if (lower.startsWith('documents/')) {
+    return true;
+  }
+  if (lower.startsWith('videos/') || lower.startsWith('courses/') || lower.startsWith('hls/')) {
+    // Trong thư mục courses/, chỉ ảnh raster an toàn (.jpg, .png, .webp, .gif) hiển thị công khai;
+    // tuyệt đối KHÔNG xếp .svg vào nhóm công khai (chống Same-Origin Stored XSS)
+    const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
     if (imageExtensions.some((ext) => lower.endsWith(ext))) {
       return false;
     }
@@ -101,6 +106,8 @@ export function signMediaToken(params: {
   lessonId: string;
   courseId: string;
   fileKey: string;
+  sessionId?: string;
+  cookieBound?: boolean;
   ttlSeconds?: number;
 }): { token: string; expiresAt: number } {
   const cleanKey = sanitizeStorageFileKey(params.fileKey);
@@ -124,6 +131,8 @@ export function signMediaToken(params: {
     cid: params.courseId,
     fk: cleanKey,
     ...(hlsDir !== undefined ? { hd: hlsDir } : {}),
+    ...(params.sessionId ? { sid: params.sessionId } : {}),
+    ...(params.cookieBound ? { cb: true } : {}),
     pur: 'video_stream',
     exp,
   };
@@ -221,6 +230,74 @@ export function verifyMediaToken(
 }
 
 /**
+ * Xác thực Signed Token cho yêu cầu lấy khóa giải mã HLS AES-128 của một bài học cụ thể
+ */
+export function verifyMediaTokenForLesson(
+  token: string,
+  lessonId: string
+): { valid: boolean; reason?: string; payload?: MediaTokenPayload } {
+  if (!token || typeof token !== 'string') {
+    return { valid: false, reason: 'Missing media token' };
+  }
+  if (!lessonId || typeof lessonId !== 'string') {
+    return { valid: false, reason: 'Invalid lessonId' };
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 2) {
+    return { valid: false, reason: 'Malformed media token' };
+  }
+
+  const [payloadB64, providedSigB64] = parts;
+  if (!payloadB64 || !providedSigB64) {
+    return { valid: false, reason: 'Malformed media token parts' };
+  }
+
+  const expectedSigB64 = crypto
+    .createHmac('sha256', MEDIA_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+
+  const providedBuf = Buffer.from(providedSigB64, 'utf8');
+  const expectedBuf = Buffer.from(expectedSigB64, 'utf8');
+
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    return { valid: false, reason: 'Invalid media token signature' };
+  }
+
+  let payload: MediaTokenPayload;
+  try {
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return { valid: false, reason: 'Invalid media token payload' };
+  }
+
+  if (
+    payload.pur !== 'video_stream' ||
+    !payload.uid ||
+    !payload.lid ||
+    !payload.fk ||
+    !payload.exp
+  ) {
+    return { valid: false, reason: 'Invalid token purpose or claims' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.exp < nowSec) {
+    return { valid: false, reason: 'Media token has expired' };
+  }
+
+  if (payload.lid !== lessonId) {
+    return { valid: false, reason: 'Lesson mismatch with signed token' };
+  }
+
+  return { valid: true, payload };
+}
+
+/**
  * Rewrite nội dung file HLS playlist (.m3u8) để tự động đính kèm Signed Token vào từng URI
  * (Bao gồm master playlist, media playlist, segment .ts/.m4s, EXT-X-MAP init segment)
  */
@@ -246,10 +323,14 @@ export function rewriteHlsManifestWithToken(
     const trimmed = line.trim();
     if (!trimmed) return line;
 
-    // Xử lý các thẻ HLS có chứa URI="..." (ví dụ: #EXT-X-MAP:URI="init.mp4", #EXT-X-MEDIA:..., #EXT-X-KEY:...)
+    // Xử lý các thẻ HLS có chứa URI="..." (ví dụ: #EXT-X-MAP:URI="init.mp4", #EXT-X-KEY:METHOD=AES-128,URI="/api/v1/media/hls-key/...")
     if (trimmed.startsWith('#')) {
       if (trimmed.includes('URI="')) {
         return line.replace(/URI="([^"]+)"/g, (match, uriVal) => {
+          const cleanUri = String(uriVal || '').trim().split('?')[0];
+          if (cleanUri.startsWith('/api/v1/media/hls-key/')) {
+            return `URI="${cleanUri}?token=${encodeURIComponent(token)}"`;
+          }
           const resolvedKey = resolveRelativeKey(uriVal);
           if (!resolvedKey) return match;
           return `URI="/api/v1/media/${resolvedKey}?token=${encodeURIComponent(token)}"`;

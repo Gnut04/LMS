@@ -11,8 +11,9 @@ import { RefreshToken } from '../auth/refreshToken.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { Course } from '../courses/course.model';
 import { NotificationService } from '../notifications/notification.service';
-import { Errors } from '../../common/errors/AppError';
+import { AppError, Errors } from '../../common/errors/AppError';
 import { buildVietnameseRegex } from '../../utils/vietnamese';
+import { isValidPasswordPolicy, PASSWORD_POLICY_MESSAGE } from '../../utils/passwordPolicy';
 
 export interface UpdateProfileDTO {
   firstName?: string;
@@ -40,7 +41,14 @@ export class UserService {
     }
 
     if (user.status === 'banned') {
-      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên');
+      throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên');
+    }
+    if (user.deletedAt != null || user.status !== 'active') {
+      throw new AppError(
+        'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa',
+        403,
+        'ACCOUNT_INACTIVE'
+      );
     }
 
     // Thống kê hoạt động
@@ -130,8 +138,8 @@ export class UserService {
       throw Errors.badRequest('Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới');
     }
 
-    if (typeof newPassword !== 'string' || newPassword.trim().length < 8) {
-      throw Errors.badRequest('Mật khẩu mới phải có ít nhất 8 ký tự');
+    if (!isValidPasswordPolicy(newPassword)) {
+      throw Errors.badRequest(PASSWORD_POLICY_MESSAGE);
     }
 
     // Lấy user kèm passwordHash
@@ -196,13 +204,17 @@ export class UserService {
       throw Errors.forbidden('Tài khoản này hiện đang bị tạm khóa');
     }
 
-    const isInstructor = user.role === 'instructor' || user.role === 'admin' || (user.role as string) === 'super_admin';
+    const isPublicContactInstructor = user.role === 'instructor';
+    const canHavePublishedCourses =
+      user.role === 'instructor' ||
+      user.role === 'admin' ||
+      (user.role as string) === 'super_admin';
 
     let instructorData: any = null;
     let studentData: any = null;
 
-    if (isInstructor) {
-      // Lấy danh sách các khóa học đã xuất bản của giảng viên này
+    if (canHavePublishedCourses) {
+      // Lấy danh sách các khóa học đã xuất bản của giảng viên/quản trị viên này
       const publishedCourses = await Course.find({
         instructorId: user._id,
         status: 'published',
@@ -237,15 +249,15 @@ export class UserService {
         id: user._id,
         role: user.role,
         fullName: user.fullName || `${user.profile?.firstName || ''} ${user.profile?.lastName || ''}`.trim() || 'Người dùng LMS',
-        email: isInstructor ? user.email : undefined, // Công khai email liên hệ đối với Giảng viên
+        // Chỉ công khai email & SĐT liên hệ cho role='instructor'; tuyệt đối ẩn với admin/super_admin/student và ẩn dateOfBirth cho mọi vai trò
+        email: isPublicContactInstructor ? user.email : undefined,
         profile: {
           firstName: user.profile?.firstName || '',
           lastName: user.profile?.lastName || '',
           avatar: user.profile?.avatar || null,
           bio: user.profile?.bio || '',
           gender: user.profile?.gender || null,
-          phone: user.profile?.phone || null,
-          dateOfBirth: user.profile?.dateOfBirth || null,
+          phone: isPublicContactInstructor ? (user.profile?.phone || null) : null,
         },
         createdAt: user.createdAt,
       },
@@ -264,7 +276,7 @@ export class UserService {
     }
 
     if (user.status === 'banned') {
-      throw Errors.forbidden('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
+      throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
     }
 
     if (user.role === 'admin' || (user.role as string) === 'super_admin') {

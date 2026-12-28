@@ -38,7 +38,7 @@ export function AuthSync() {
     enabled: isAuthenticated && !!accessToken,
     refetchInterval: 60000,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 

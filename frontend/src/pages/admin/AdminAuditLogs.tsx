@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, Fragment } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminService, type AuditLogItem } from '@/services/admin.service';
 import { useAuthStore } from '@/store/auth.store';
@@ -56,7 +56,7 @@ export function AdminAuditLogs() {
   const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ['admin-audit-logs', action, resource, status, fromDate, toDate, page],
     queryFn: () =>
       adminService.getAuditLogs({
@@ -70,6 +70,16 @@ export function AdminAuditLogs() {
       }),
     enabled: isSuperAdmin,
   });
+
+  const logs: AuditLogItem[] = (data as any)?.data?.logs || [];
+  const pagination = (data as any)?.data?.pagination || { total: 0, page: 1, totalPages: 1 };
+  const serverTotalPages = (data as any)?.data?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   if (!isSuperAdmin) {
     return (
@@ -85,9 +95,6 @@ export function AdminAuditLogs() {
       </div>
     );
   }
-
-  const logs: AuditLogItem[] = (data as any)?.data?.logs || [];
-  const pagination = (data as any)?.data?.pagination || { total: 0, page: 1, totalPages: 1 };
 
   const handleResetFilters = () => {
     setAction('all');
@@ -236,8 +243,8 @@ export function AdminAuditLogs() {
                   const isExpanded = expandedId === log._id;
 
                   return (
-                    <>
-                      <tr key={log._id} className="hover:bg-slate-50/70 transition-colors">
+                    <Fragment key={log._id}>
+                      <tr className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3 px-4 text-slate-500 whitespace-nowrap font-mono text-[11px]">
                           {new Date(log.createdAt).toLocaleString('vi-VN')}
                         </td>
@@ -296,7 +303,7 @@ export function AdminAuditLogs() {
                         </td>
                       </tr>
                       {isExpanded && (
-                        <tr key={`${log._id}-detail`} className="bg-slate-50/80">
+                        <tr className="bg-slate-50/80">
                           <td colSpan={6} className="px-4 py-3">
                             <div className="space-y-2 text-[11px]">
                               {log.userAgent && (
@@ -319,7 +326,7 @@ export function AdminAuditLogs() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   );
                 })}
               </tbody>

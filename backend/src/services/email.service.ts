@@ -7,6 +7,7 @@
 
 import nodemailer from 'nodemailer';
 import { logger } from '../utils/logger';
+import { env } from '../config/env';
 
 export class EmailService {
   private static transporter: nodemailer.Transporter | null = null;
@@ -238,7 +239,7 @@ export class EmailService {
               Từ giờ, bạn có thể đăng nhập vào <strong>Studio Giảng viên</strong> để tạo và quản lý khóa học của mình.
             </p>
             <div style="text-align: center; margin-top: 24px;">
-              <a href="${process.env.FRONTEND_URL || 'http://localhost:5173'}/instructor/courses" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">
+              <a href="${process.env.FRONTEND_URL || env.CLIENT_URL}/instructor/courses" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: 600; padding: 12px 28px; border-radius: 8px; text-decoration: none;">
                 Vào Studio Giảng viên →
               </a>
             </div>

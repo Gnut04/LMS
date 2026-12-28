@@ -1,12 +1,17 @@
 import { Router } from 'express';
 import { AuthController, verifyCookieCsrf } from './auth.controller';
 import { protect, protectOptional } from '../../middleware/auth.middleware';
-import { authIpRateLimiter, authAccountRateLimiter } from '../../middleware/rateLimit.middleware';
+import {
+  authIpRateLimiter,
+  authAccountRateLimiter,
+  loginIpRateLimiter,
+  loginAccountRateLimiter,
+} from '../../middleware/rateLimit.middleware';
 
 const router: Router = Router();
 
 router.post('/register', authIpRateLimiter, AuthController.register);
-router.post('/login', authIpRateLimiter, authAccountRateLimiter, AuthController.login);
+router.post('/login', loginIpRateLimiter, loginAccountRateLimiter, AuthController.login);
 router.get('/me', protect, AuthController.getMe);
 router.get('/sessions', protect, AuthController.getSessions);
 router.delete('/sessions/:sessionId', protect, AuthController.revokeSession);

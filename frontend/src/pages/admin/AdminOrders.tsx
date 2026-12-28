@@ -63,7 +63,7 @@ export function AdminOrders() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ['admin-orders', debouncedQ, statusFilter, paymentMethod, fromDate, toDate, page],
     queryFn: () =>
       adminService.getOrders({
@@ -80,6 +80,13 @@ export function AdminOrders() {
   const orders: AdminOrderItem[] = (data as any)?.data?.orders || [];
   const summary = (data as any)?.data?.summary || { totalOrders: 0, totalAmount: 0 };
   const pagination = (data as any)?.data?.pagination || { total: 0, page: 1, totalPages: 1 };
+  const serverTotalPages = (data as any)?.data?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   const refundMutation = useMutation({
     mutationFn: ({ orderId, reason }: { orderId: string; reason: string }) =>
@@ -95,6 +102,11 @@ export function AdminOrders() {
       setRefundError('');
       queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-payouts'] });
+      queryClient.invalidateQueries({ queryKey: ['instructor-revenue-analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['course-enrollment'] });
     },
     onError: (err: any) => {
       setRefundError(parseErrorMessage(err) || 'Không thể hoàn tiền đơn hàng');

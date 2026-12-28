@@ -10,10 +10,47 @@ import { Course } from '../courses/course.model';
 import { User } from '../users/user.model';
 import { EnrollmentService } from '../enrollments/enrollment.service';
 import { Enrollment } from '../enrollments/enrollment.model';
+import { Progress } from '../progress/progress.model';
 import { NotificationService } from '../notifications/notification.service';
-import { Errors } from '../../common/errors/AppError';
+import { AppError, Errors } from '../../common/errors/AppError';
+import {
+  assertCourseEditableByRole,
+  resetCourseToDraftIfNeeded,
+} from '../courses/courseAccess.helper';
 
 export class QuizService {
+  /**
+   * Kiểm tra học viên đã đánh dấu hoàn thành TẤT CẢ bài học nội dung (type !== 'quiz')
+   * trong khóa học trước khi mở đề hoặc nộp bài kiểm tra hay chưa.
+   */
+  static async verifyQuizPrerequisites(userId: string, courseId: string): Promise<void> {
+    const requiredLessons = await Lesson.find({
+      courseId,
+      type: { $ne: 'quiz' },
+    })
+      .select('_id')
+      .lean();
+
+    if (requiredLessons.length === 0) {
+      return;
+    }
+
+    const requiredLessonIds = requiredLessons.map((l) => l._id);
+    const completedCount = await Progress.countDocuments({
+      userId,
+      courseId,
+      lessonId: { $in: requiredLessonIds },
+      completed: true,
+    });
+
+    if (completedCount < requiredLessonIds.length) {
+      throw new AppError(
+        `Bạn cần đánh dấu hoàn thành tất cả bài học (${completedCount}/${requiredLessonIds.length} bài) trong khóa học trước khi làm bài kiểm tra.`,
+        403,
+        'QUIZ_PREREQUISITES_NOT_MET'
+      );
+    }
+  }
   /**
    * Lấy đề thi trắc nghiệm theo lessonId.
    * Nếu chưa có đề, tự động tạo một bộ câu hỏi mẫu mặc định.
@@ -46,6 +83,8 @@ export class QuizService {
         if (!enrollment && !lesson.isPreview) {
           throw Errors.forbidden('Bạn cần đăng ký khóa học để truy cập bài kiểm tra này');
         }
+        // Bắt buộc hoàn thành tất cả bài học nội dung trước khi mở đề Quiz (áp dụng cả khi isPreview=true)
+        await QuizService.verifyQuizPrerequisites(requester.userId, course._id.toString());
         // Học viên hoặc giảng viên khác tuyệt đối không được xem đáp án
         effectiveHideAnswers = true;
       } else {
@@ -154,6 +193,8 @@ export class QuizService {
       throw Errors.forbidden('Bạn không có quyền chỉnh sửa bài kiểm tra của khóa học này');
     }
 
+    assertCourseEditableByRole(course, userRole);
+
     if (data.passingScore !== undefined) {
       const scoreNum = Number(data.passingScore);
       if (!Number.isFinite(scoreNum) || scoreNum < 50 || scoreNum > 100) {
@@ -205,6 +246,9 @@ export class QuizService {
       });
     }
 
+    // Hạ khóa học published/rejected về draft khi giảng viên cập nhật đề thi (tránh bỏ qua duyệt Admin)
+    await resetCourseToDraftIfNeeded(course);
+
     return quiz;
   }
 
@@ -217,17 +261,21 @@ export class QuizService {
     lessonId: string,
     userAnswers: Record<string, number> // { [questionId or index]: selectedOptionIndex }
   ): Promise<{
+    attemptId: string;
     attemptNumber: number;
     scorePercentage: number;
     passed: boolean;
     correctCount: number;
     totalQuestions: number;
+    passingScore: number;
+    completedAt: Date;
+    canRevealAnswers: boolean;
     detailedResults: Array<{
       questionId: string;
       question: string;
       options: string[];
       userOption: number;
-      correctOption: number;
+      correctOption?: number;
       isCorrect: boolean;
       explanation?: string;
     }>;
@@ -272,6 +320,9 @@ export class QuizService {
       );
     }
 
+    // Bảo vệ lớp 2: Bắt buộc hoàn thành tất cả bài học nội dung (type !== 'quiz') trước khi chấm điểm
+    await QuizService.verifyQuizPrerequisites(userId, course._id.toString());
+
     let correctCount = 0;
     const totalQuestions = quiz.questions.length;
 
@@ -309,7 +360,7 @@ export class QuizService {
       pointsEarned: r.isCorrect ? 1 : 0,
     }));
 
-    await QuizAttempt.create({
+    const createdAttempt = await QuizAttempt.create({
       userId: new Types.ObjectId(userId),
       quizId: quiz._id,
       courseId: quiz.courseId,
@@ -324,9 +375,23 @@ export class QuizService {
       attemptNumber,
     });
 
+    // Quy tắc chặt (Strict Answer Reveal): chỉ mở đáp án đúng & giải thích khi học viên đã từng đạt bài Quiz này
+    const canRevealAnswers =
+      passed ||
+      Boolean(
+        await QuizAttempt.exists({
+          userId: new Types.ObjectId(userId),
+          lessonId: quiz.lessonId,
+          passed: true,
+        })
+      );
+
     if (passed) {
-      // Đánh dấu bài học đã hoàn thành và tự động tính lại tiến độ khóa học
-      await EnrollmentService.markLessonAsDone(userId, quiz.courseId.toString(), lessonId);
+      // Đánh dấu bài Quiz đã hoàn thành (idempotent kể cả khi làm lại đạt điểm lần 2) và tính lại tiến độ khóa học
+      await EnrollmentService.markLessonAsDone(userId, quiz.courseId.toString(), lessonId, user.role, {
+        allowQuizSystemMark: true,
+        forceCompleted: true,
+      });
 
       const course = await Course.findById(quiz.courseId);
       const courseLink = course?.slug ? `/courses/${course.slug}` : '/my-courses';
@@ -352,13 +417,29 @@ export class QuizService {
       }
     }
 
+    const clientDetailedResults = detailedResults.map((r) =>
+      canRevealAnswers
+        ? r
+        : {
+            questionId: r.questionId,
+            question: r.question,
+            options: r.options,
+            userOption: r.userOption,
+            isCorrect: r.isCorrect,
+          }
+    );
+
     return {
+      attemptId: createdAttempt._id.toString(),
       attemptNumber,
       scorePercentage,
       passed,
       correctCount,
       totalQuestions,
-      detailedResults,
+      passingScore: quiz.passingScore || 90,
+      completedAt: createdAttempt.completedAt || createdAttempt.createdAt,
+      canRevealAnswers,
+      detailedResults: clientDetailedResults,
     };
   }
 
@@ -373,7 +454,7 @@ export class QuizService {
     const userObjectId = new Types.ObjectId(userId);
     const lessonObjectId = new Types.ObjectId(lessonId);
 
-    const [attempts, summaryAgg] = await Promise.all([
+    const [attempts, summaryAgg, latestAttemptDoc, latestPassedAttemptDoc] = await Promise.all([
       QuizAttempt.find({ userId: userObjectId, lessonId: lessonObjectId })
         .sort({ attemptNumber: -1, createdAt: -1 })
         .limit(20)
@@ -390,6 +471,14 @@ export class QuizService {
           },
         },
       ]),
+      QuizAttempt.findOne({ userId: userObjectId, lessonId: lessonObjectId })
+        .sort({ attemptNumber: -1, createdAt: -1 })
+        .select('_id')
+        .lean(),
+      QuizAttempt.findOne({ userId: userObjectId, lessonId: lessonObjectId, passed: true })
+        .sort({ attemptNumber: -1, createdAt: -1 })
+        .select('_id')
+        .lean(),
     ]);
 
     const summary = {
@@ -398,6 +487,120 @@ export class QuizService {
       hasPassed: Boolean(summaryAgg[0]?.hasPassed),
     };
 
-    return { attempts, summary };
+    return {
+      attempts,
+      summary,
+      latestAttemptId: latestAttemptDoc?._id?.toString() || null,
+      latestPassedAttemptId: latestPassedAttemptDoc?._id?.toString() || null,
+    };
+  }
+
+  /**
+   * Xem chi tiết 1 lượt làm bài kiểm tra của chính học viên (chống IDOR + Strict Answer Reveal)
+   */
+  static async getMyQuizAttemptDetail(userId: string, lessonId: string, attemptId: string) {
+    if (!lessonId || !Types.ObjectId.isValid(lessonId) || !attemptId || !Types.ObjectId.isValid(attemptId)) {
+      throw Errors.badRequest('ID bài học hoặc lượt làm bài không hợp lệ');
+    }
+
+    const userObjectId = new Types.ObjectId(userId);
+    const lessonObjectId = new Types.ObjectId(lessonId);
+    const attemptObjectId = new Types.ObjectId(attemptId);
+
+    const attempt = await QuizAttempt.findOne({
+      _id: attemptObjectId,
+      userId: userObjectId,
+      lessonId: lessonObjectId,
+    }).lean();
+
+    if (!attempt) {
+      throw Errors.notFound('Lượt làm bài kiểm tra');
+    }
+
+    const quiz = await Quiz.findOne({ lessonId: lessonObjectId }).lean();
+    if (!quiz) {
+      throw Errors.notFound('Bài kiểm tra');
+    }
+
+    const now = new Date();
+    const validEnrollment = await Enrollment.findOne({
+      userId: userObjectId,
+      courseId: quiz.courseId,
+      status: { $in: ['active', 'completed'] },
+      $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+    }).lean();
+
+    if (!validEnrollment) {
+      throw Errors.forbidden('Bạn cần đăng ký khóa học để xem chi tiết lượt làm bài kiểm tra.');
+    }
+
+    // Chặn trường hợp bỏ tích bài học nội dung sau đó vẫn mở lại đáp án
+    await QuizService.verifyQuizPrerequisites(userId, quiz.courseId.toString());
+
+    const canRevealAnswers = Boolean(
+      attempt.passed ||
+        (await QuizAttempt.exists({
+          userId: userObjectId,
+          lessonId: lessonObjectId,
+          passed: true,
+        }))
+    );
+
+    const answerList = Array.isArray(attempt.answers) ? attempt.answers : [];
+    const answerMap = new Map<string, (typeof answerList)[number]>();
+    let hasObjectIdAnswerKey = false;
+    for (const ans of answerList) {
+      const key = String(ans.questionId);
+      if (Types.ObjectId.isValid(key)) {
+        hasObjectIdAnswerKey = true;
+      }
+      answerMap.set(key, ans);
+    }
+
+    const detailedResults = quiz.questions.map((q, idx) => {
+      const qIdStr = (q._id as any)?.toString();
+      let matchedAnswer = qIdStr ? answerMap.get(qIdStr) : undefined;
+      if (!matchedAnswer && !hasObjectIdAnswerKey) {
+        matchedAnswer = answerMap.get(String(idx));
+      }
+
+      const userOption =
+        typeof matchedAnswer?.answer === 'number' ? matchedAnswer.answer : -1;
+      const isCorrect =
+        typeof matchedAnswer?.isCorrect === 'boolean'
+          ? matchedAnswer.isCorrect
+          : userOption === q.correctOption;
+
+      const baseItem = {
+        questionId: qIdStr || String(idx),
+        question: q.question,
+        options: q.options,
+        userOption,
+        isCorrect,
+      };
+
+      if (canRevealAnswers) {
+        return {
+          ...baseItem,
+          correctOption: q.correctOption,
+          explanation: q.explanation,
+        };
+      }
+
+      return baseItem;
+    });
+
+    return {
+      attemptId: attempt._id.toString(),
+      attemptNumber: attempt.attemptNumber,
+      scorePercentage: attempt.score,
+      passed: attempt.passed,
+      correctCount: attempt.correctCount,
+      totalQuestions: attempt.totalQuestions || quiz.questions.length,
+      passingScore: quiz.passingScore || 90,
+      completedAt: attempt.completedAt || attempt.createdAt,
+      canRevealAnswers,
+      detailedResults,
+    };
   }
 }

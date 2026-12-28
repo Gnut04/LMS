@@ -45,8 +45,8 @@ export const corsOptions: CorsOptions = {
   // Allowed request headers
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
 
-  // Headers exposed to browser (for pagination etc.)
-  exposedHeaders: ['X-Total-Count', 'X-Request-Id'],
+  // Headers exposed to browser (for pagination, request correlation & rate-limit retry UX)
+  exposedHeaders: ['X-Total-Count', 'X-Request-Id', 'Retry-After', 'RateLimit', 'RateLimit-Policy'],
 
   // Cache preflight response for 24 hours
   maxAge: 86400,

@@ -11,11 +11,15 @@ import { Progress } from '../progress/progress.model';
 import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
 import { Errors } from '../../common/errors/AppError';
+import {
+  assertCourseEditableByRole,
+  resetCourseToDraftIfNeeded,
+} from '../courses/courseAccess.helper';
 
 export class SectionService {
   static async getSectionsByCourseId(
     courseId: string,
-    user?: { userId: string; role: string }
+    user?: { userId: string; role: string; sessionId?: string; hasRefreshCookie?: boolean }
   ): Promise<any[]> {
     let resolvedCourseId = courseId;
     let course: any = null;
@@ -25,20 +29,28 @@ export class SectionService {
     } else {
       course = await Course.findOne({ slug: courseId });
     }
+    const now = new Date();
+    const activeEnrollmentExpiryFilter = {
+      $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+    };
+
     if (course) {
       resolvedCourseId = course._id.toString();
 
-      // Nếu khóa học chưa xuất bản, chỉ tác giả, admin hoặc học viên đã ghi danh mới được lấy danh sách bài học
+      // Nếu khóa học chưa xuất bản, chỉ tác giả, admin hoặc học viên đã ghi danh còn hạn mới được lấy danh sách bài học
       if (course.status !== 'published') {
         const isOwner = user && course.instructorId.toString() === user.userId;
         const isAdmin = user && (user.role === 'admin' || user.role === 'super_admin');
         let isEnrolled = false;
         if (user) {
-          isEnrolled = Boolean(await Enrollment.exists({
-            userId: user.userId,
-            courseId: resolvedCourseId,
-            status: { $in: ['active', 'completed'] },
-          }));
+          isEnrolled = Boolean(
+            await Enrollment.exists({
+              userId: user.userId,
+              courseId: resolvedCourseId,
+              status: { $in: ['active', 'completed'] },
+              ...activeEnrollmentExpiryFilter,
+            })
+          );
         }
         if (!isOwner && !isAdmin && !isEnrolled) {
           throw Errors.forbidden('Khóa học này đang ở trạng thái nháp hoặc chưa được xuất bản');
@@ -65,6 +77,7 @@ export class SectionService {
           userId: user.userId,
           courseId: resolvedCourseId,
           status: { $in: ['active', 'completed'] },
+          ...activeEnrollmentExpiryFilter,
         });
         if (enrollment) {
           hasFullAccess = true;
@@ -74,12 +87,16 @@ export class SectionService {
 
     // Gắn danh sách bài học (lessons) vào từng section, bảo vệ content nếu chưa ghi danh
     const effectiveUid = user?.userId || 'guest_preview';
+    const tokenSessionId = user?.userId ? user.sessionId : undefined;
+    const tokenCookieBound = Boolean(user?.userId && user?.hasRefreshCookie);
+
     const sectionsWithLessons = sections.map((sec) => {
       const sectionLessons = lessons
         .filter((les) => les.sectionId.toString() === sec._id.toString())
         .map((les) => {
-          // Nếu bài học có preview hoặc user đã ghi danh -> trả về content nhưng thay URL R2 gốc bằng Signed URL 15 phút
-          if (les.isPreview || hasFullAccess) {
+          // Nếu bài học có preview (trên khóa published) hoặc user đã có toàn quyền -> trả về content với Signed URL có ràng buộc phiên
+          const canReadPreview = Boolean(les.isPreview && (!course || course.status === 'published'));
+          if (canReadPreview || hasFullAccess) {
             const safeContent = { ...(les.content || {}) };
             if (safeContent.videoUrl) {
               const extractedKey = extractFileKeyFromUrl(safeContent.videoUrl);
@@ -90,8 +107,26 @@ export class SectionService {
                   lessonId: les._id.toString(),
                   courseId: resolvedCourseId,
                   fileKey: cleanKey,
+                  sessionId: tokenSessionId,
+                  cookieBound: tokenCookieBound,
                 });
                 safeContent.videoUrl = `/api/v1/media/${cleanKey}?token=${encodeURIComponent(token)}`;
+              }
+            }
+            // Ký URL cho tài liệu nội bộ (documents/) để học viên hợp lệ tải được trong khi khách chưa mua bị chặn 403
+            if (safeContent.fileUrl) {
+              const extractedDocKey = extractFileKeyFromUrl(safeContent.fileUrl);
+              const cleanDocKey = extractedDocKey ? sanitizeStorageFileKey(extractedDocKey) : null;
+              if (cleanDocKey) {
+                const { token } = signMediaToken({
+                  userId: effectiveUid,
+                  lessonId: les._id.toString(),
+                  courseId: resolvedCourseId,
+                  fileKey: cleanDocKey,
+                  sessionId: tokenSessionId,
+                  cookieBound: tokenCookieBound,
+                });
+                safeContent.fileUrl = `/api/v1/media/${cleanDocKey}?token=${encodeURIComponent(token)}`;
               }
             }
             return {
@@ -117,7 +152,11 @@ export class SectionService {
     return sectionsWithLessons;
   }
 
-  static async createSection(courseId: string, data: any) {
+  static async createSection(courseId: string, data: any, userRole?: string) {
+    const course = await Course.findById(courseId).select('_id status').lean();
+    if (!course) throw Errors.notFound('Khóa học');
+    assertCourseEditableByRole(course, userRole);
+
     const { title, description } = data;
     
     // Find highest order
@@ -133,15 +172,12 @@ export class SectionService {
     });
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
-    await Course.findOneAndUpdate(
-      { _id: courseId, status: { $in: ['published', 'rejected'] } },
-      { status: 'draft', rejectionReason: null }
-    );
+    await resetCourseToDraftIfNeeded(course);
 
     return section;
   }
 
-  static async updateSection(sectionId: string, data: any, expectedCourseId?: string) {
+  static async updateSection(sectionId: string, data: any, expectedCourseId?: string, userRole?: string) {
     const allowedFields = ['title', 'description', 'order', 'isPublished'];
     const updateData: any = {};
     for (const key of allowedFields) {
@@ -153,19 +189,22 @@ export class SectionService {
       query.courseId = expectedCourseId;
     }
 
+    const existingSection = await Section.findOne(query).lean();
+    if (!existingSection) throw Errors.notFound('Chương học');
+
+    const course = await Course.findById(existingSection.courseId).select('_id status').lean();
+    assertCourseEditableByRole(course, userRole);
+
     const section = await Section.findOneAndUpdate(query, updateData, { new: true, runValidators: true });
     if (!section) throw Errors.notFound('Chương học');
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected
-    await Course.findOneAndUpdate(
-      { _id: section.courseId, status: { $in: ['published', 'rejected'] } },
-      { status: 'draft', rejectionReason: null }
-    );
+    await resetCourseToDraftIfNeeded(course);
 
     return section;
   }
 
-  static async deleteSection(sectionId: string, expectedCourseId?: string) {
+  static async deleteSection(sectionId: string, expectedCourseId?: string, userRole?: string) {
     const query: any = { _id: sectionId };
     if (expectedCourseId) {
       query.courseId = expectedCourseId;
@@ -173,6 +212,9 @@ export class SectionService {
 
     const section = await Section.findOne(query);
     if (!section) throw Errors.notFound('Chương học');
+
+    const course = await Course.findById(section.courseId).select('_id status').lean();
+    assertCourseEditableByRole(course, userRole);
 
     // Bảo vệ quyền lợi học viên đã ghi danh: chặn xóa cứng chương học khi khóa học đã có người mua
     const enrolledCount = await Enrollment.countDocuments({
@@ -231,11 +273,16 @@ export class SectionService {
     payload: {
       sections?: Array<{ id: string; order: number }>;
       lessons?: Array<{ id: string; sectionId: string; order: number }>;
-    }
+    },
+    userRole?: string
   ) {
     if (!courseId || !/^[0-9a-fA-F]{24}$/.test(courseId)) {
       throw Errors.badRequest('Mã khóa học không hợp lệ');
     }
+
+    const course = await Course.findById(courseId).select('_id status').lean();
+    if (!course) throw Errors.notFound('Khóa học');
+    assertCourseEditableByRole(course, userRole);
 
     const sectionsInput = Array.isArray(payload?.sections) ? payload.sections : [];
     const lessonsInput = Array.isArray(payload?.lessons) ? payload.lessons : [];
@@ -307,6 +354,8 @@ export class SectionService {
         }))
       );
     }
+
+    await resetCourseToDraftIfNeeded(course);
 
     return {
       updatedSections: sectionsInput.length,

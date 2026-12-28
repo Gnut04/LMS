@@ -5,7 +5,7 @@
  * với bộ chọn vai trò Học viên / Giảng viên.
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -25,6 +25,8 @@ import {
 } from '@/components/ui/form';
 import { authService } from '@/services/auth.service';
 import { parseErrorMessage } from '@/services/api';
+import { isValidPasswordPolicy, PASSWORD_POLICY_MESSAGE } from '@/lib/passwordPolicy';
+import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 
 const registerSchema = z.object({
@@ -32,7 +34,7 @@ const registerSchema = z.object({
   firstName: z.string().min(1, { message: "Vui lòng nhập họ & tên đệm" }),
   lastName: z.string().min(1, { message: "Vui lòng nhập tên" }),
   email: z.string().email({ message: "Địa chỉ email không hợp lệ" }),
-  password: z.string().min(6, { message: "Mật khẩu phải có tối thiểu 6 ký tự" }),
+  password: z.string().refine(isValidPasswordPolicy, { message: PASSWORD_POLICY_MESSAGE }),
   confirmPassword: z.string().min(6, { message: "Vui lòng nhập lại mật khẩu" }),
 }).refine((data) => data.password === data.confirmPassword, {
   message: "Mật khẩu xác nhận không khớp",
@@ -43,8 +45,20 @@ type RegisterFormValues = z.infer<typeof registerSchema>;
 
 export function Register() {
   const navigate = useNavigate();
+  const { isAuthenticated, isAuthInitializing, user } = useAuthStore();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  useEffect(() => {
+    if (isAuthInitializing || !isAuthenticated) return;
+    if (user?.role === 'admin' || (user?.role as string) === 'super_admin') {
+      navigate('/admin', { replace: true });
+    } else if (user?.role === 'instructor') {
+      navigate('/instructor/courses', { replace: true });
+    } else {
+      navigate('/', { replace: true });
+    }
+  }, [isAuthInitializing, isAuthenticated, user, navigate]);
 
   const form = useForm<RegisterFormValues>({
     resolver: zodResolver(registerSchema),
@@ -223,7 +237,7 @@ export function Register() {
                       <FormControl>
                         <Input 
                           type={showPassword ? 'text' : 'password'} 
-                          placeholder="Tối thiểu 6 ký tự" 
+                          placeholder="Ít nhất 6 ký tự, gồm chữ và số" 
                           {...field} 
                           className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 pr-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                         />

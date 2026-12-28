@@ -53,6 +53,7 @@ export function InstructorReviews() {
       setEditingReplyId(null);
       setReplyContent('');
       queryClient.invalidateQueries({ queryKey: ['instructor-reviews-center'] });
+      queryClient.invalidateQueries({ queryKey: ['course-reviews'] });
     },
     onError: (err) => {
       toast.error(parseErrorMessage(err) || 'Không thể gửi phản hồi đánh giá');

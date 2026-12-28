@@ -10,18 +10,36 @@ import { Outlet, useNavigate, Link } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/store/auth.store';
 import { userService } from '@/services/user.service';
-import { parseErrorMessage } from '@/services/api';
+import { authService } from '@/services/auth.service';
+import { parseErrorMessage, refreshAccessToken } from '@/services/api';
 import { toast } from '@/store/toast.store';
 import { Header } from '@/components/Header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Clock, GraduationCap, ArrowLeft, XCircle, Send } from 'lucide-react';
+import { Clock, GraduationCap, ArrowLeft, XCircle, Send, RefreshCw } from 'lucide-react';
 
 export function InstructorGuard() {
   const navigate = useNavigate();
-  const { isAuthenticated, accessToken, isAuthInitializing, user, setUser } = useAuthStore();
+  const { isAuthenticated, accessToken, isAuthInitializing, user, setUser, setAuth } = useAuthStore();
   const [reapplyBio, setReapplyBio] = useState('');
   const [reapplyPhone, setReapplyPhone] = useState('');
+  const [isRetryingSession, setIsRetryingSession] = useState(false);
+
+  const handleRetrySessionRestore = async () => {
+    if (isRetryingSession) return;
+    setIsRetryingSession(true);
+    try {
+      await refreshAccessToken();
+      const me = await authService.getMe();
+      if (me?.user && me?.accessToken) {
+        setAuth(me.user, me.accessToken);
+      }
+    } catch (err) {
+      toast.error(parseErrorMessage(err) || 'Không thể kết nối lại phiên đăng nhập. Vui lòng thử lại.');
+    } finally {
+      setIsRetryingSession(false);
+    }
+  };
 
   const reapplyMutation = useMutation({
     mutationFn: () =>
@@ -71,8 +89,33 @@ export function InstructorGuard() {
   }, [isAuthInitializing, isAuthenticated, user, isInstructorOrAdmin, isPending, isRejected, navigate]);
 
   // Đang khôi phục phiên sau F5 hoặc đang redirect
-  if (isAuthInitializing || !isAuthenticated || !user || !accessToken) {
+  if (isAuthInitializing || !isAuthenticated || !user) {
     return null;
+  }
+
+  // Khôi phục phiên gặp lỗi tạm thời (429 / 5xx / mất mạng) -> hiển thị giao diện thử lại thay vì màn hình trắng
+  if (!accessToken) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
+        <Header />
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-8 max-w-md w-full text-center shadow-xs space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Tạm thời chưa khôi phục được phiên đăng nhập</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Kết nối tới máy chủ đang gián đoạn hoặc vượt quá giới hạn tần suất tạm thời. Vui lòng thử kết nối lại.
+            </p>
+            <Button
+              onClick={handleRetrySessionRestore}
+              disabled={isRetryingSession}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl h-10 text-xs"
+            >
+              <RefreshCw className={`w-4 h-4 mr-1.5 ${isRetryingSession ? 'animate-spin' : ''}`} />
+              {isRetryingSession ? 'Đang kết nối lại...' : 'Thử kết nối lại'}
+            </Button>
+          </div>
+        </main>
+      </div>
+    );
   }
 
   // Case 2: Là instructor hoặc admin → cho phép truy cập

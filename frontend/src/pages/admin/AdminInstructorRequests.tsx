@@ -6,7 +6,7 @@
  * - Admin có thể Duyệt hoặc Từ chối (kèm lý do)
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type InstructorRequestItem } from '@/services/admin.service';
 import { parseErrorMessage } from '@/services/api';
@@ -24,7 +24,7 @@ export function AdminInstructorRequests() {
   const [rejectModal, setRejectModal] = useState<{ userId: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching } = useQuery({
     queryKey: ['admin-instructor-requests', activeTab, page],
     queryFn: () => adminService.getInstructorRequests({ status: activeTab, page, limit: 15 }),
   });
@@ -32,6 +32,13 @@ export function AdminInstructorRequests() {
   const responseData = (data as any)?.data;
   const users: InstructorRequestItem[] = responseData?.users || [];
   const pagination = responseData?.pagination || { total: 0, totalPages: 1 };
+  const serverTotalPages = responseData?.pagination?.totalPages;
+
+  useEffect(() => {
+    if (!isLoading && !isFetching && typeof serverTotalPages === 'number' && serverTotalPages >= 1 && page > serverTotalPages) {
+      setPage(serverTotalPages);
+    }
+  }, [isLoading, isFetching, serverTotalPages, page]);
 
   // Mutation duyệt
   const approveMutation = useMutation({
@@ -153,14 +160,19 @@ export function AdminInstructorRequests() {
                   const fullName = u.profile?.firstName
                     ? `${u.profile.firstName} ${u.profile.lastName || ''}`.trim()
                     : u.email.split('@')[0];
+                  const userAvatar = u.profile?.avatar || (u as any).avatar;
 
                   return (
                     <tr key={u._id} className="hover:bg-slate-50/80 transition-colors">
                       {/* User Info */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs shrink-0">
-                            {fullName.charAt(0).toUpperCase()}
+                          <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs shrink-0 overflow-hidden">
+                            {userAvatar ? (
+                              <img src={userAvatar} alt={fullName} className="w-full h-full object-cover" />
+                            ) : (
+                              fullName.charAt(0).toUpperCase()
+                            )}
                           </div>
                           <div className="min-w-0">
                             <span className="font-bold text-slate-900 block">{fullName}</span>

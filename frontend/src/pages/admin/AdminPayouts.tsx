@@ -418,8 +418,8 @@ export function AdminPayouts() {
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">
                   {actionType === 'completed'
-                    ? 'Mã tham chiếu / Ghi chú giao dịch ngân hàng (Tùy chọn)'
-                    : 'Lý do từ chối yêu cầu (Bắt buộc)'}
+                    ? 'Mã tham chiếu / Ghi chú giao dịch ngân hàng * (Bắt buộc, tối thiểu 3 ký tự)'
+                    : 'Lý do từ chối yêu cầu * (Bắt buộc, tối thiểu 3 ký tự)'}
                 </label>
                 <textarea
                   rows={3}

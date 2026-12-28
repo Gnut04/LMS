@@ -5,9 +5,10 @@
  */
 
 import { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import DOMPurify from 'dompurify';
+import { formatLessonDuration } from '@/utils/duration';
 import { courseService } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
 import { enrollmentService } from '@/services/enrollment.service';
@@ -39,7 +40,8 @@ import {
   HelpCircle, 
   RotateCcw, 
   ExternalLink,
-  Crown
+  Crown,
+  Eye
 } from 'lucide-react';
 
 export function CoursePlayer() {
@@ -47,6 +49,7 @@ export function CoursePlayer() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryLessonId = searchParams.get('lessonId');
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { isAuthenticated, accessToken, isAuthInitializing, user } = useAuthStore();
 
@@ -60,6 +63,11 @@ export function CoursePlayer() {
   // State cho bài kiểm tra Quiz
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizResult, setQuizResult] = useState<QuizSubmitResult | null>(null);
+  const [quizViewOverride, setQuizViewOverride] = useState<{
+    lessonId: string;
+    mode: 'summary' | 'taking' | 'review';
+  } | null>(null);
+  const [loadingAttemptId, setLoadingAttemptId] = useState<string | null>(null);
 
   // Modal xác nhận xóa thảo luận (thay window.confirm)
   const [deletingDiscussion, setDeletingDiscussion] = useState<{
@@ -99,14 +107,17 @@ export function CoursePlayer() {
   );
 
   // 4. Lấy tiến độ học tập (Enrollment / Progress)
-  const { data: progressData } = useQuery({
+  const { data: progressData, isLoading: isLoadingProgress } = useQuery({
     queryKey: ['player-progress', course?._id],
     queryFn: () => enrollmentService.getCourseProgress(course!._id),
     enabled: !!course?._id && isAuthenticated && !!accessToken && isEnrolled,
   });
 
   const progress = (progressData as any)?.data;
-  const completedLessonIds: string[] = progress?.completedLessonIds || [];
+  const completedLessonIds: string[] = useMemo(
+    () => progress?.completedLessonIds || [],
+    [progress?.completedLessonIds]
+  );
   const progressPercentage: number = progress?.percentage || 0;
 
   // 5. Lấy danh sách Section & Lessons (Syllabus)
@@ -116,8 +127,10 @@ export function CoursePlayer() {
     enabled: !!(course?._id || slug),
   });
 
-  const rawSyllabus = (syllabusData as any)?.data;
-  const sections: any[] = Array.isArray(rawSyllabus) ? rawSyllabus : (rawSyllabus?.sections || []);
+  const sections: any[] = useMemo(() => {
+    const rawSyllabus = (syllabusData as any)?.data;
+    return Array.isArray(rawSyllabus) ? rawSyllabus : (rawSyllabus?.sections || []);
+  }, [syllabusData]);
 
   // Flatten toàn bộ lesson theo thứ tự
   const allLessons = useMemo(() => {
@@ -139,32 +152,59 @@ export function CoursePlayer() {
   const isAdminUser = Boolean(user?.role === 'admin' || (user?.role as string) === 'super_admin');
   const isInspectorMode = isInstructorOfThisCourse || isAdminUser;
 
-  // Tự động chọn bài học đầu tiên nếu chưa chọn bài nào
+  // Tính điều kiện mở khóa Bài kiểm tra Quiz (phải tích hoàn thành toàn bộ bài học nội dung type !== 'quiz')
+  const nonQuizLessons = useMemo(
+    () => allLessons.filter((l) => l.type !== 'quiz'),
+    [allLessons]
+  );
+  const completedNonQuizLessons = useMemo(
+    () => nonQuizLessons.filter((l) => completedLessonIds.includes(l._id)),
+    [nonQuizLessons, completedLessonIds]
+  );
+  const remainingNonQuizLessons = useMemo(
+    () => nonQuizLessons.filter((l) => !completedLessonIds.includes(l._id)),
+    [nonQuizLessons, completedLessonIds]
+  );
+  const hasQuizLesson = useMemo(
+    () => allLessons.some((l) => l.type === 'quiz'),
+    [allLessons]
+  );
+  const isQuizUnlocked = Boolean(
+    isInspectorMode ||
+      nonQuizLessons.length === 0 ||
+      (!isLoadingProgress && (progress?.canTakeQuiz ?? remainingNonQuizLessons.length === 0))
+  );
+
+  // Tự động chọn bài học đầu tiên nếu chưa chọn bài nào (ưu tiên bài nội dung chưa hoàn thành trước khi sang Quiz)
   useEffect(() => {
     if (allLessons.length > 0) {
-      if (queryLessonId && allLessons.some(l => l._id === queryLessonId)) {
+      if (queryLessonId && allLessons.some((l) => l._id === queryLessonId)) {
         setActiveLessonId(queryLessonId);
       } else if (!activeLessonId) {
-        const firstUncompleted = allLessons.find(l => !completedLessonIds.includes(l._id));
+        const firstUncompletedContent = nonQuizLessons.find(
+          (l) => !completedLessonIds.includes(l._id)
+        );
+        const firstUncompleted =
+          firstUncompletedContent || allLessons.find((l) => !completedLessonIds.includes(l._id));
         const defaultLesson = firstUncompleted || allLessons[0];
         setActiveLessonId(defaultLesson._id);
         setSearchParams({ lessonId: defaultLesson._id }, { replace: true });
       }
     }
-  }, [allLessons, queryLessonId, activeLessonId, completedLessonIds, setSearchParams]);
+  }, [allLessons, nonQuizLessons, queryLessonId, activeLessonId, completedLessonIds, setSearchParams]);
 
   const currentLesson = allLessons.find((l) => l._id === activeLessonId) || allLessons[0];
 
-  // Nếu chưa đăng nhập và bài học đang chọn không phải là bài học xem thử công khai (isPreview), chuyển về trang login
+  // Nếu chưa đăng nhập và bài học đang chọn không phải là bài học xem thử công khai (isPreview), chuyển về trang login kèm redirect
   useEffect(() => {
     if (!isAuthInitializing && !isLoadingSyllabus && allLessons.length > 0 && !isAuthenticated) {
       if (!currentLesson || !currentLesson.isPreview) {
-        navigate('/login');
+        navigate(`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`);
       }
     }
-  }, [isAuthInitializing, isAuthenticated, isLoadingSyllabus, allLessons, currentLesson, navigate]);
+  }, [isAuthInitializing, isAuthenticated, isLoadingSyllabus, allLessons, currentLesson, location.pathname, location.search, navigate]);
 
-  // 7. Lấy nội dung chi tiết Quiz nếu bài học là loại quiz
+  // 7. Lấy nội dung chi tiết Quiz nếu bài học là loại quiz VÀ đã mở khóa (tránh bắn 403 thừa)
   const { data: quizData, isLoading: isLoadingQuiz } = useQuery({
     queryKey: ['lesson-quiz', currentLesson?._id],
     queryFn: () => quizService.getQuiz(currentLesson!._id),
@@ -172,11 +212,13 @@ export function CoursePlayer() {
       currentLesson?.type === 'quiz' &&
       !!currentLesson?._id &&
       !isAuthInitializing &&
-      (!isAuthenticated || !!accessToken),
+      (!isAuthenticated || !!accessToken) &&
+      isQuizUnlocked &&
+      (isInspectorMode || (isEnrolled && !isLoadingProgress)),
   });
 
-  // 7b. Lấy lịch sử làm bài Quiz của chính học viên (không gọi ở chế độ Inspector của Admin/Giảng viên)
-  const { data: quizAttemptsData } = useQuery({
+  // 7b. Lấy lịch sử làm bài Quiz của chính học viên (chỉ gọi khi đã ghi danh & Quiz đã mở khóa)
+  const { data: quizAttemptsData, isLoading: isLoadingAttempts } = useQuery({
     queryKey: ['lesson-quiz-attempts', currentLesson?._id],
     queryFn: () => quizService.getMyAttempts(currentLesson!._id),
     enabled:
@@ -185,7 +227,9 @@ export function CoursePlayer() {
       isAuthenticated &&
       !!accessToken &&
       !isAuthInitializing &&
-      !isInspectorMode,
+      isEnrolled &&
+      !isInspectorMode &&
+      isQuizUnlocked,
   });
 
   // Reset câu trả lời khi đổi bài học
@@ -194,17 +238,65 @@ export function CoursePlayer() {
     setQuizResult(null);
   }, [activeLessonId]);
 
+  // Suy diễn chế độ hiển thị Quiz cho học viên (summary / review / taking) không cần setState trong useEffect
+  const hasQuizHistory = (quizAttemptsData?.summary?.totalAttempts || 0) > 0;
+  const activeQuizOverrideMode =
+    quizViewOverride && quizViewOverride.lessonId === currentLesson?._id
+      ? quizViewOverride.mode
+      : null;
+  const effectiveQuizMode: 'summary' | 'taking' | 'review' = isInspectorMode
+    ? 'taking'
+    : activeQuizOverrideMode || (hasQuizHistory ? 'summary' : 'taking');
+  const isReviewingQuiz = !isInspectorMode && effectiveQuizMode === 'review' && Boolean(quizResult);
+  const isSummaryQuiz = !isInspectorMode && effectiveQuizMode === 'summary' && hasQuizHistory;
+
+  const handleOpenAttemptReview = async (attemptId?: string | null) => {
+    if (!currentLesson?._id || !attemptId || loadingAttemptId) return;
+    setLoadingAttemptId(attemptId);
+    try {
+      const detail = await quizService.getMyAttemptDetail(currentLesson._id, attemptId);
+      setQuizResult(detail);
+      setQuizViewOverride({ lessonId: currentLesson._id, mode: 'review' });
+    } catch (err: unknown) {
+      toast.error(parseErrorMessage(err) || 'Không thể tải chi tiết bài làm.');
+    } finally {
+      setLoadingAttemptId(null);
+    }
+  };
+
+  const handleStartRetakeQuiz = () => {
+    setQuizResult(null);
+    setQuizAnswers({});
+    if (currentLesson?._id) {
+      setQuizViewOverride({ lessonId: currentLesson._id, mode: 'taking' });
+    }
+  };
+
+  const handleBackToQuizSummary = () => {
+    setQuizResult(null);
+    if (currentLesson?._id) {
+      setQuizViewOverride({ lessonId: currentLesson._id, mode: 'summary' });
+    }
+  };
+
   // Mutation nộp bài kiểm tra Quiz
   const submitQuizMutation = useMutation({
     mutationFn: () => quizService.submitQuiz(currentLesson!._id, quizAnswers),
     onSuccess: async (res) => {
       setQuizResult(res);
+      if (currentLesson?._id) {
+        setQuizViewOverride({ lessonId: currentLesson._id, mode: 'review' });
+      }
       queryClient.invalidateQueries({ queryKey: ['player-progress'] });
-      queryClient.invalidateQueries({ queryKey: ['enrolledCourses'] });
+      queryClient.invalidateQueries({ queryKey: ['course-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications-list'] });
       queryClient.invalidateQueries({ queryKey: ['lesson-quiz-attempts', currentLesson?._id] });
     },
     onError: (err: any) => {
-      toast.error(`Lỗi nộp bài: ${err?.response?.data?.error || err.message}`);
+      toast.error(`Lỗi nộp bài: ${parseErrorMessage(err) || 'Không thể nộp bài kiểm tra'}`);
     },
   });
 
@@ -235,7 +327,7 @@ export function CoursePlayer() {
       toast.success('Đã gửi câu hỏi thảo luận thành công!');
     },
     onError: (err: any) => {
-      toast.error(`Lỗi khi gửi câu hỏi: ${err?.response?.data?.error || err.message || 'Thao tác thất bại'}`);
+      toast.error(`Lỗi khi gửi câu hỏi: ${parseErrorMessage(err) || 'Thao tác thất bại'}`);
     },
   });
 
@@ -255,7 +347,7 @@ export function CoursePlayer() {
       toast.success('Đã gửi câu trả lời thành công!');
     },
     onError: (err: any) => {
-      toast.error(`Lỗi khi gửi câu trả lời: ${err?.response?.data?.error || err.message || 'Thao tác thất bại'}`);
+      toast.error(`Lỗi khi gửi câu trả lời: ${parseErrorMessage(err) || 'Thao tác thất bại'}`);
     },
   });
 
@@ -272,13 +364,40 @@ export function CoursePlayer() {
     },
   });
 
-  // Mutation đánh dấu hoàn thành bài học
+  // Mutation tự tích / bỏ tích hoàn thành bài học nội dung (hỗ trợ cả thanh điều khiển & Sidebar)
   const toggleDoneMutation = useMutation({
-    mutationFn: () => enrollmentService.markLessonAsDone(course!._id, currentLesson!._id),
-    onSuccess: async () => {
-      queryClient.invalidateQueries({ queryKey: ['player-progress'] });
+    mutationFn: (lessonId: string) => enrollmentService.markLessonAsDone(course!._id, lessonId),
+    onSuccess: (_res, lessonId) => {
+      const wasCompleted = completedLessonIds.includes(lessonId);
+      const targetLesson = allLessons.find((l) => l._id === lessonId);
+      const justUnlockedQuiz =
+        !wasCompleted &&
+        targetLesson?.type !== 'quiz' &&
+        hasQuizLesson &&
+        remainingNonQuizLessons.length === 1 &&
+        remainingNonQuizLessons[0]?._id === lessonId;
+
+      queryClient.invalidateQueries({ queryKey: ['player-progress', course?._id] });
+      queryClient.invalidateQueries({ queryKey: ['course-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications-unread-count'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications-list'] });
+      queryClient.invalidateQueries({ queryKey: ['lesson-quiz'] });
+
+      if (justUnlockedQuiz) {
+        toast.success('Bạn đã hoàn thành toàn bộ bài học! Bài kiểm tra đã được mở khóa.');
+      }
+    },
+    onError: (err: unknown) => {
+      toast.error(parseErrorMessage(err) || 'Không thể cập nhật tiến độ bài học.');
     },
   });
+
+  const togglingLessonId = toggleDoneMutation.isPending ? toggleDoneMutation.variables : null;
+
+  const effectivePassingScore = quizData?.passingScore ?? 90;
+  const canParticipateInQA = Boolean(isAuthenticated && (isEnrolled || isInspectorMode));
 
   // Tìm bài trước / bài tiếp theo
   const currentIndex = allLessons.findIndex((l) => l._id === activeLessonId);
@@ -286,12 +405,13 @@ export function CoursePlayer() {
   const nextLesson = currentIndex < allLessons.length - 1 ? allLessons[currentIndex + 1] : null;
   const isCurrentCompleted = currentLesson ? completedLessonIds.includes(currentLesson._id) : false;
 
-  const handleToggleComplete = () => {
-    if (!currentLesson || !isEnrolled) return;
-    toggleDoneMutation.mutate();
-    if (!isCurrentCompleted && nextLesson) {
-      selectLesson(nextLesson._id);
-    }
+  const handleToggleLessonComplete = (lessonId?: string) => {
+    const targetId = lessonId || currentLesson?._id;
+    if (!targetId || !course?._id || !isEnrolled || isInspectorMode) return;
+    const targetLesson = allLessons.find((l) => l._id === targetId);
+    if (!targetLesson || targetLesson.type === 'quiz') return;
+    if (toggleDoneMutation.isPending) return;
+    toggleDoneMutation.mutate(targetId);
   };
 
   const selectLesson = (lessonId: string) => {
@@ -424,6 +544,16 @@ export function CoursePlayer() {
                 />
               </div>
             </div>
+          ) : isAdminUser ? (
+            <div className="hidden md:flex items-center gap-1.5 text-xs bg-amber-50 text-amber-900 border border-amber-300 px-3 py-1 rounded-full font-semibold">
+              <Crown className="w-3.5 h-3.5 text-amber-600" />
+              <span>Chế độ Kiểm duyệt Admin</span>
+            </div>
+          ) : isInstructorOfThisCourse ? (
+            <div className="hidden md:flex items-center gap-1.5 text-xs bg-blue-50 text-blue-800 border border-blue-200 px-3 py-1 rounded-full font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
+              <span>Chế độ Xem trước Giảng viên</span>
+            </div>
           ) : (
             <div className="hidden md:flex items-center gap-1.5 text-xs bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full font-medium">
               <Lock className="w-3.5 h-3.5 text-amber-600" />
@@ -549,11 +679,105 @@ export function CoursePlayer() {
                     </div>
 
                     <div className="bg-amber-500/10 border border-amber-500/30 text-amber-300 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0">
-                      Yêu cầu đạt: <strong>≥ 90% điểm</strong> để hoàn thành khóa học
+                      Yêu cầu đạt: <strong>≥ {effectivePassingScore}% điểm</strong> để hoàn thành khóa học
                     </div>
                   </div>
 
-                  {isLoadingQuiz ? (
+                  {isEnrolled && !isInspectorMode && isLoadingProgress ? (
+                    <div className="text-center py-12 space-y-2">
+                      <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <p className="text-xs text-slate-400">Đang kiểm tra tiến độ hoàn thành các bài học...</p>
+                    </div>
+                  ) : isEnrolled && !isInspectorMode && !isQuizUnlocked ? (
+                    <div className="p-6 sm:p-8 rounded-2xl bg-slate-950/90 border border-amber-500/30 space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                        <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                          <Lock className="w-7 h-7" />
+                        </div>
+                        <div className="space-y-1">
+                          <h3 className="text-base sm:text-lg font-bold text-white">
+                            Bài kiểm tra đang bị khóa
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                            Bạn cần tự tích đánh dấu hoàn thành <strong>tất cả các bài học nội dung</strong> trong khóa học trước khi mở và làm bài kiểm tra này.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-400 font-medium">Tiến độ bài học nội dung</span>
+                          <span className="font-bold text-amber-300">
+                            {completedNonQuizLessons.length}/{nonQuizLessons.length} bài đã học xong
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400 rounded-full transition-all duration-300"
+                            style={{
+                              width: `${
+                                nonQuizLessons.length > 0
+                                  ? Math.min(
+                                      100,
+                                      Math.round(
+                                        (completedNonQuizLessons.length / nonQuizLessons.length) * 100
+                                      )
+                                    )
+                                  : 0
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {remainingNonQuizLessons.length > 0 && (
+                        <div className="space-y-2.5">
+                          <p className="text-xs font-semibold text-slate-300">
+                            Các bài học chưa đánh dấu hoàn thành ({remainingNonQuizLessons.length} bài):
+                          </p>
+                          <ul className="space-y-1.5">
+                            {remainingNonQuizLessons.slice(0, 5).map((item: any) => (
+                              <li key={item._id}>
+                                <button
+                                  type="button"
+                                  onClick={() => selectLesson(item._id)}
+                                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-200 flex items-center justify-between gap-2 transition-colors"
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    {item.type === 'video' ? (
+                                      <PlayCircle className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                                    ) : (
+                                      <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    )}
+                                    <span className="truncate">{item.title}</span>
+                                  </span>
+                                  <span className="text-[11px] font-semibold text-blue-400 shrink-0">
+                                    Học ngay →
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                          {remainingNonQuizLessons.length > 5 && (
+                            <p className="text-[11px] text-slate-400 pl-1">
+                              +{remainingNonQuizLessons.length - 5} bài học khác trong danh sách bài giảng
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {remainingNonQuizLessons[0] && (
+                        <div className="pt-1">
+                          <Button
+                            onClick={() => selectLesson(remainingNonQuizLessons[0]._id)}
+                            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-5 h-10"
+                          >
+                            Học bài chưa hoàn thành tiếp theo
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : isLoadingQuiz ? (
                     <div className="text-center py-12 space-y-2">
                       <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
                       <p className="text-xs text-slate-400">Đang tải đề kiểm tra...</p>
@@ -621,7 +845,7 @@ export function CoursePlayer() {
                             </div>
                           </div>
 
-                          <div className="divide-y divide-slate-800/80 max-h-40 overflow-y-auto pr-1">
+                          <div className="divide-y divide-slate-800/80 max-h-44 overflow-y-auto pr-1">
                             {quizAttemptsData.attempts.map((att) => (
                               <div
                                 key={att._id}
@@ -644,205 +868,362 @@ export function CoursePlayer() {
                                     </span>
                                   )}
                                 </div>
-                                <span className="text-slate-500">
-                                  {new Date(att.completedAt || att.createdAt).toLocaleString('vi-VN')}
-                                </span>
+                                <div className="flex items-center gap-2.5">
+                                  <span className="text-slate-500">
+                                    {new Date(att.completedAt || att.createdAt).toLocaleString('vi-VN')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={loadingAttemptId !== null}
+                                    onClick={() => handleOpenAttemptReview(att._id)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-semibold text-blue-300 transition-colors disabled:opacity-50"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    {loadingAttemptId === att._id
+                                      ? 'Đang tải...'
+                                      : quizAttemptsData.summary.hasPassed
+                                      ? 'Xem đáp án'
+                                      : 'Xem lại'}
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>
                         </div>
                       )}
 
-                      {/* Kết quả sau khi nộp bài */}
-                      {quizResult && (
+                      {/* Trạng thái đang tải lịch sử làm bài (tránh nháy form trống sau F5) */}
+                      {!isInspectorMode && isLoadingAttempts && !activeQuizOverrideMode ? (
+                        <div className="text-center py-10 space-y-2">
+                          <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
+                          <p className="text-xs text-slate-400">Đang tải lịch sử làm bài kiểm tra...</p>
+                        </div>
+                      ) : isSummaryQuiz && quizAttemptsData ? (
+                        /* ── Chế độ 1: Tổng quan sau khi đã từng làm Quiz ── */
                         <div
-                          className={`p-5 rounded-2xl border ${
-                            quizResult.passed
-                              ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-100'
-                              : 'bg-amber-950/80 border-amber-500/50 text-amber-100'
-                          } space-y-3 shadow-lg`}
+                          className={`p-6 rounded-2xl border space-y-4 shadow-lg ${
+                            quizAttemptsData.summary.hasPassed
+                              ? 'bg-emerald-950/75 border-emerald-500/40 text-emerald-100'
+                              : 'bg-amber-950/70 border-amber-500/40 text-amber-100'
+                          }`}
                         >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center gap-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-center gap-3.5">
                               <div
                                 className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                                  quizResult.passed ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
+                                  quizAttemptsData.summary.hasPassed
+                                    ? 'bg-emerald-500 text-slate-950'
+                                    : 'bg-amber-500 text-slate-950'
                                 }`}
                               >
-                                {quizResult.passed ? <CheckCircle2 className="w-7 h-7" /> : <RotateCcw className="w-6 h-6" />}
+                                {quizAttemptsData.summary.hasPassed ? (
+                                  <CheckCircle2 className="w-7 h-7" />
+                                ) : (
+                                  <RotateCcw className="w-6 h-6" />
+                                )}
                               </div>
-                              <div>
+                              <div className="space-y-1">
                                 <h3 className="font-bold text-base text-white">
-                                  {quizResult.passed
-                                    ? 'CHÚC MỪNG: BẠN ĐÃ VƯỢT QUA BÀI THI CUỐI KHÓA!'
-                                    : 'KẾT QUẢ BÀI THI: CHƯA ĐẠT YÊU CẦU'}
+                                  {quizAttemptsData.summary.hasPassed
+                                    ? 'Bạn đã hoàn thành bài kiểm tra'
+                                    : 'Bạn chưa đạt điểm yêu cầu ở bài kiểm tra này'}
                                 </h3>
                                 <p className="text-xs opacity-90">
-                                  Bạn trả lời đúng <strong>{quizResult.correctCount}/{quizResult.totalQuestions}</strong> câu ({quizResult.scorePercentage}% điểm).
-                                  {quizResult.passed
-                                    ? ' Khóa học của bạn đã được ghi nhận hoàn thành 100%!'
-                                    : ' Bạn cần tối thiểu 90% điểm số để hoàn thành bài thi cuối khóa.'}
+                                  Điểm cao nhất: <strong>{quizAttemptsData.summary.bestScore}%</strong> · Tổng số lần làm:{' '}
+                                  <strong>{quizAttemptsData.summary.totalAttempts}</strong>
+                                  {!quizAttemptsData.summary.hasPassed
+                                    ? ` · Cần đạt ≥ ${effectivePassingScore}% để mở khóa đáp án đúng và hoàn thành khóa học.`
+                                    : ' · Bạn có thể xem lại đáp án chi tiết hoặc làm lại để ôn tập kiến thức.'}
                                 </p>
                               </div>
                             </div>
+                          </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
-                              {!quizResult.passed ? (
-                                <Button
-                                  onClick={() => {
-                                    setQuizResult(null);
-                                    setQuizAnswers({});
-                                  }}
-                                  className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-4"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Làm lại bài thi
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="outline"
-                                  onClick={() => {
-                                    setQuizResult(null);
-                                    setQuizAnswers({});
-                                  }}
-                                  className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs px-3.5"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Làm lại để ôn tập
-                                </Button>
-                              )}
-                            </div>
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            <Button
+                              disabled={
+                                loadingAttemptId !== null ||
+                                !(quizAttemptsData.latestPassedAttemptId || quizAttemptsData.latestAttemptId)
+                              }
+                              onClick={() =>
+                                handleOpenAttemptReview(
+                                  quizAttemptsData.summary.hasPassed
+                                    ? quizAttemptsData.latestPassedAttemptId || quizAttemptsData.latestAttemptId
+                                    : quizAttemptsData.latestAttemptId
+                                )
+                              }
+                              className={
+                                quizAttemptsData.summary.hasPassed
+                                  ? 'bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold rounded-xl text-xs px-4'
+                                  : 'bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-200 font-semibold rounded-xl text-xs px-4'
+                              }
+                            >
+                              <Eye className="w-3.5 h-3.5 mr-1.5" />
+                              {loadingAttemptId !== null
+                                ? 'Đang tải...'
+                                : quizAttemptsData.summary.hasPassed
+                                ? 'Xem đáp án'
+                                : 'Xem lại bài làm gần nhất'}
+                            </Button>
+
+                            <Button
+                              variant={quizAttemptsData.summary.hasPassed ? 'outline' : 'default'}
+                              onClick={handleStartRetakeQuiz}
+                              className={
+                                quizAttemptsData.summary.hasPassed
+                                  ? 'bg-slate-900 border-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs px-4 font-semibold'
+                                  : 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-4'
+                              }
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                              Làm lại bài
+                            </Button>
                           </div>
                         </div>
-                      )}
-
-                      {/* Danh sách các câu hỏi */}
-                      <div className="space-y-6">
-                        {(quizResult?.detailedResults || quizData.questions).map((q: any, qIdx: number) => {
-                          const qId = q._id || String(qIdx);
-                          const userSelected = quizAnswers[qId];
-
-                          return (
+                      ) : (
+                        /* ── Chế độ 2 (review) & Chế độ 3 (taking / inspector) ── */
+                        <>
+                          {/* Banner Kết quả trong chế độ review */}
+                          {isReviewingQuiz && quizResult && (
                             <div
-                              key={qId}
-                              className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3"
+                              className={`p-5 rounded-2xl border ${
+                                quizResult.passed
+                                  ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-100'
+                                  : 'bg-amber-950/80 border-amber-500/50 text-amber-100'
+                              } space-y-3 shadow-lg`}
                             >
-                              <div className="flex items-start justify-between gap-3">
-                                <h4 className="font-bold text-sm text-slate-100">
-                                  <span className="text-amber-400 mr-2">Câu {qIdx + 1}:</span>
-                                  {q.question}
-                                </h4>
-
-                                {quizResult && (
-                                  <span
-                                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                                      q.isCorrect
-                                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                        : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <div
+                                    className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                                      quizResult.passed ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
                                     }`}
                                   >
-                                    {q.isCorrect ? 'Đúng' : 'Sai'}
-                                  </span>
-                                )}
-                              </div>
-
-                              {/* Options List */}
-                              <div className="space-y-2 pt-1">
-                                {q.options.map((opt: string, optIdx: number) => {
-                                  const isSelected = userSelected === optIdx;
-                                  const isCorrectAnswer = quizResult && q.correctOption === optIdx;
-                                  const isWrongSelected = quizResult && isSelected && !q.isCorrect;
-                                  const isInspectorCorrect = isInspectorMode && !quizResult && q.correctOption === optIdx;
-
-                                  let optClass = 'bg-slate-900 border-slate-800 hover:bg-slate-850 text-slate-300';
-                                  if (quizResult) {
-                                    if (isCorrectAnswer) {
-                                      optClass = 'bg-emerald-950/70 border-emerald-500 text-emerald-200 font-semibold';
-                                    } else if (isWrongSelected) {
-                                      optClass = 'bg-rose-950/70 border-rose-500 text-rose-200';
-                                    }
-                                  } else if (isInspectorCorrect) {
-                                    optClass = 'bg-emerald-950/60 border-emerald-500/80 text-emerald-200 font-semibold ring-1 ring-emerald-500/40';
-                                  } else if (isSelected) {
-                                    optClass = 'bg-blue-950/80 border-blue-500 text-blue-200 font-semibold ring-1 ring-blue-500';
-                                  }
-
-                                  return (
-                                    <label
-                                      key={optIdx}
-                                      className={`flex items-center gap-3 p-3 rounded-xl border text-xs cursor-pointer transition-all ${optClass}`}
-                                    >
-                                      <input
-                                        type="radio"
-                                        name={`quiz-${qId}`}
-                                        disabled={!!quizResult || isInspectorMode}
-                                        checked={isSelected || isInspectorCorrect}
-                                        onChange={() => {
-                                          if (!quizResult && !isInspectorMode) {
-                                            setQuizAnswers((prev) => ({ ...prev, [qId]: optIdx }));
-                                          }
-                                        }}
-                                        className="w-4 h-4 text-blue-600 bg-slate-900 border-slate-700 focus:ring-0 shrink-0"
-                                      />
-                                      <span className="font-bold text-slate-400 shrink-0">
-                                        {String.fromCharCode(65 + optIdx)}.
-                                      </span>
-                                      <span className="flex-1">{opt}</span>
-                                      {isInspectorCorrect && (
-                                        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-md border border-emerald-500/40">
-                                          ✓ Đáp án đúng
+                                    {quizResult.passed ? <CheckCircle2 className="w-7 h-7" /> : <RotateCcw className="w-6 h-6" />}
+                                  </div>
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <h3 className="font-bold text-base text-white">
+                                        {quizResult.passed
+                                          ? 'CHÚC MỪNG: BẠN ĐÃ VƯỢT QUA BÀI THI CUỐI KHÓA!'
+                                          : quizResult.canRevealAnswers
+                                          ? 'KẾT QUẢ LƯỢT ÔN TẬP: CHƯA ĐẠT YÊU CẦU'
+                                          : 'KẾT QUẢ BÀI THI: CHƯA ĐẠT YÊU CẦU'}
+                                      </h3>
+                                      {quizResult.attemptNumber && (
+                                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-900/80 border border-slate-700 text-slate-200">
+                                          Lần #{quizResult.attemptNumber}
                                         </span>
                                       )}
-                                    </label>
-                                  );
-                                })}
+                                    </div>
+                                    <p className="text-xs opacity-90 mt-0.5">
+                                      Bạn trả lời đúng <strong>{quizResult.correctCount}/{quizResult.totalQuestions}</strong> câu ({quizResult.scorePercentage}% điểm).
+                                      {quizResult.passed
+                                        ? ' Khóa học của bạn đã được ghi nhận hoàn thành 100%!'
+                                        : quizResult.canRevealAnswers
+                                        ? ' Trạng thái hoàn thành khóa học từ lượt đạt trước vẫn được giữ nguyên; bạn vẫn có thể đối chiếu đáp án đúng và lời giải bên dưới.'
+                                        : ` Bạn cần tối thiểu ${effectivePassingScore}% điểm số để hoàn thành bài thi cuối khóa.`}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  <Button
+                                    onClick={handleStartRetakeQuiz}
+                                    className={
+                                      quizResult.passed
+                                        ? 'bg-slate-900 border border-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs px-3.5'
+                                        : 'bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-4'
+                                    }
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                                    {quizResult.passed ? 'Làm lại để ôn tập' : 'Làm lại bài thi'}
+                                  </Button>
+                                  {hasQuizHistory && (
+                                    <Button
+                                      variant="outline"
+                                      onClick={handleBackToQuizSummary}
+                                      className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 rounded-xl text-xs px-3.5"
+                                    >
+                                      Quay lại tổng quan
+                                    </Button>
+                                  )}
+                                </div>
                               </div>
 
-                              {/* Explanation after submit OR in Inspector Mode */}
-                              {(quizResult || isInspectorMode) && q.explanation && (
-                                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-[11px] text-slate-300">
-                                  <strong className="text-amber-400">
-                                    {isAdminUser ? 'Lời giải thích kiểm duyệt:' : 'Giải thích đáp án:'}
-                                  </strong>{' '}
-                                  {q.explanation}
+                              {!quizResult.passed && !quizResult.canRevealAnswers && (
+                                <div className="p-3 rounded-xl bg-slate-950/75 border border-amber-500/30 text-[11px] text-amber-200 flex items-start gap-2">
+                                  <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                                  <span>
+                                    Để đảm bảo tính khách quan của bài đánh giá, đáp án đúng và lời giải chi tiết sẽ được mở khóa sau khi bạn đạt ≥ <strong>{effectivePassingScore}%</strong> điểm.
+                                  </span>
                                 </div>
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Nút nộp bài */}
-                      {!quizResult && (
-                        <div className="pt-2 flex justify-end">
-                          {isAdminUser ? (
-                            <Button
-                              disabled
-                              className="bg-amber-950/80 text-amber-300 cursor-not-allowed rounded-xl text-xs font-semibold px-6 py-5 border border-amber-500/40 shadow-sm"
-                            >
-                              <Crown className="w-4 h-4 mr-2 text-amber-400" />
-                              Quản trị viên đang ở chế độ kiểm duyệt đề thi
-                            </Button>
-                          ) : isInstructorOfThisCourse ? (
-                            <Button
-                              disabled
-                              className="bg-slate-800 text-slate-400 cursor-not-allowed rounded-xl text-xs font-semibold px-6 py-5 border border-slate-700"
-                            >
-                              <ShieldCheck className="w-4 h-4 mr-2 text-blue-400" />
-                              Giảng viên chỉ có quyền xem trước đề thi
-                            </Button>
-                          ) : (
-                            <Button
-                              onClick={() => submitQuizMutation.mutate()}
-                              disabled={
-                                submitQuizMutation.isPending ||
-                                Object.keys(quizAnswers).length < quizData.questions.length
-                              }
-                              className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-6 py-5 shadow-lg"
-                            >
-                              <Send className="w-4 h-4 mr-1.5" />
-                              {submitQuizMutation.isPending ? 'Đang chấm điểm...' : 'Nộp bài kiểm tra'}
-                            </Button>
                           )}
-                        </div>
+
+                          {/* Danh sách các câu hỏi */}
+                          <div className="space-y-6">
+                            {(isReviewingQuiz && quizResult?.detailedResults
+                              ? quizResult.detailedResults
+                              : quizData.questions
+                            ).map((q: any, qIdx: number) => {
+                              const qId = q.questionId || q._id || String(qIdx);
+                              const userSelected = isReviewingQuiz ? q.userOption : quizAnswers[qId];
+                              const canReveal = Boolean(isReviewingQuiz && quizResult?.canRevealAnswers);
+
+                              return (
+                                <div
+                                  key={qId}
+                                  className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3"
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <h4 className="font-bold text-sm text-slate-100">
+                                      <span className="text-amber-400 mr-2">Câu {qIdx + 1}:</span>
+                                      {q.question}
+                                    </h4>
+
+                                    {isReviewingQuiz && (
+                                      <span
+                                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                                          q.isCorrect
+                                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                                            : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                                        }`}
+                                      >
+                                        {q.isCorrect ? 'Đúng' : 'Sai'}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Options List */}
+                                  <div className="space-y-2 pt-1">
+                                    {q.options.map((opt: string, optIdx: number) => {
+                                      const isSelected = userSelected === optIdx;
+                                      const isUserCorrectChoice = Boolean(isReviewingQuiz && isSelected && q.isCorrect);
+                                      const isRevealedCorrectAnswer = Boolean(
+                                        isReviewingQuiz &&
+                                          canReveal &&
+                                          typeof q.correctOption === 'number' &&
+                                          q.correctOption === optIdx
+                                      );
+                                      const isWrongSelected = Boolean(isReviewingQuiz && isSelected && !q.isCorrect);
+                                      const isInspectorCorrect = Boolean(
+                                        isInspectorMode && !isReviewingQuiz && q.correctOption === optIdx
+                                      );
+
+                                      let optClass = 'bg-slate-900 border-slate-800 hover:bg-slate-850 text-slate-300';
+                                      if (isReviewingQuiz) {
+                                        if (isUserCorrectChoice || isRevealedCorrectAnswer) {
+                                          optClass = 'bg-emerald-950/70 border-emerald-500 text-emerald-200 font-semibold';
+                                        } else if (isWrongSelected) {
+                                          optClass = 'bg-rose-950/70 border-rose-500 text-rose-200';
+                                        }
+                                      } else if (isInspectorCorrect) {
+                                        optClass = 'bg-emerald-950/60 border-emerald-500/80 text-emerald-200 font-semibold ring-1 ring-emerald-500/40';
+                                      } else if (isSelected) {
+                                        optClass = 'bg-blue-950/80 border-blue-500 text-blue-200 font-semibold ring-1 ring-blue-500';
+                                      }
+
+                                      return (
+                                        <label
+                                          key={optIdx}
+                                          className={`flex items-center gap-3 p-3 rounded-xl border text-xs cursor-pointer transition-all ${optClass}`}
+                                        >
+                                          <input
+                                            type="radio"
+                                            name={`quiz-${qId}`}
+                                            disabled={isReviewingQuiz || isInspectorMode}
+                                            checked={isSelected || isInspectorCorrect}
+                                            onChange={() => {
+                                              if (!isReviewingQuiz && !isInspectorMode) {
+                                                setQuizAnswers((prev) => ({ ...prev, [qId]: optIdx }));
+                                              }
+                                            }}
+                                            className="w-4 h-4 text-blue-600 bg-slate-900 border-slate-700 focus:ring-0 shrink-0"
+                                          />
+                                          <span className="font-bold text-slate-400 shrink-0">
+                                            {String.fromCharCode(65 + optIdx)}.
+                                          </span>
+                                          <span className="flex-1">{opt}</span>
+                                          {(isRevealedCorrectAnswer || isInspectorCorrect) && (
+                                            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-md border border-emerald-500/40 shrink-0">
+                                              ✓ Đáp án đúng
+                                            </span>
+                                          )}
+                                          {!isRevealedCorrectAnswer && isUserCorrectChoice && (
+                                            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-md border border-emerald-500/40 shrink-0">
+                                              ✓ Bạn chọn đúng
+                                            </span>
+                                          )}
+                                          {isWrongSelected && (
+                                            <span className="text-[10px] bg-rose-500/20 text-rose-300 font-bold px-2 py-0.5 rounded-md border border-rose-500/40 shrink-0">
+                                              ✕ Bạn đã chọn
+                                            </span>
+                                          )}
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Chỉ hiển thị lời giải thích khi đã mở khóa đáp án (canReveal) hoặc ở chế độ Inspector */}
+                                  {((isReviewingQuiz && canReveal) || isInspectorMode) && q.explanation && (
+                                    <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-[11px] text-slate-300">
+                                      <strong className="text-amber-400">
+                                        {isAdminUser ? 'Lời giải thích kiểm duyệt:' : 'Giải thích đáp án:'}
+                                      </strong>{' '}
+                                      {q.explanation}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Nút nộp bài (chỉ hiện trong chế độ taking hoặc Inspector) */}
+                          {!isReviewingQuiz && (
+                            <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+                              {!isInspectorMode && hasQuizHistory && (
+                                <Button
+                                  variant="outline"
+                                  onClick={handleBackToQuizSummary}
+                                  className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 rounded-xl text-xs px-4 py-5"
+                                >
+                                  Quay lại tổng quan
+                                </Button>
+                              )}
+                              {isAdminUser ? (
+                                <Button
+                                  disabled
+                                  className="bg-amber-950/80 text-amber-300 cursor-not-allowed rounded-xl text-xs font-semibold px-6 py-5 border border-amber-500/40 shadow-sm"
+                                >
+                                  <Crown className="w-4 h-4 mr-2 text-amber-400" />
+                                  Quản trị viên đang ở chế độ kiểm duyệt đề thi
+                                </Button>
+                              ) : isInstructorOfThisCourse ? (
+                                <Button
+                                  disabled
+                                  className="bg-slate-800 text-slate-400 cursor-not-allowed rounded-xl text-xs font-semibold px-6 py-5 border border-slate-700"
+                                >
+                                  <ShieldCheck className="w-4 h-4 mr-2 text-blue-400" />
+                                  Giảng viên chỉ có quyền xem trước đề thi
+                                </Button>
+                              ) : (
+                                <Button
+                                  onClick={() => submitQuizMutation.mutate()}
+                                  disabled={
+                                    submitQuizMutation.isPending ||
+                                    Object.keys(quizAnswers).length < quizData.questions.length
+                                  }
+                                  className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs px-6 py-5 shadow-lg"
+                                >
+                                  <Send className="w-4 h-4 mr-1.5" />
+                                  {submitQuizMutation.isPending ? 'Đang chấm điểm...' : 'Nộp bài kiểm tra'}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -1022,11 +1403,11 @@ export function CoursePlayer() {
                 <ChevronLeft className="w-4 h-4 mr-1" /> Bài trước
               </Button>
 
-              {isEnrolled && currentLesson?.type !== 'quiz' && (
+              {isEnrolled && !isInspectorMode && currentLesson?.type !== 'quiz' && (
                 <Button
                   size="sm"
-                  onClick={handleToggleComplete}
-                  disabled={toggleDoneMutation.isPending}
+                  onClick={() => handleToggleLessonComplete(currentLesson._id)}
+                  disabled={togglingLessonId === currentLesson._id}
                   className={`rounded-xl text-xs font-semibold shadow-xs ${
                     isCurrentCompleted
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -1034,7 +1415,11 @@ export function CoursePlayer() {
                   }`}
                 >
                   <CheckCircle2 className="w-4 h-4 mr-1.5" />
-                  {isCurrentCompleted ? 'Đã hoàn thành' : 'Đánh dấu hoàn thành'}
+                  {togglingLessonId === currentLesson._id
+                    ? 'Đang lưu...'
+                    : isCurrentCompleted
+                    ? 'Đã học xong'
+                    : 'Đánh dấu đã học xong'}
                 </Button>
               )}
 
@@ -1091,7 +1476,7 @@ export function CoursePlayer() {
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-6 text-xs text-slate-500">
                   <div className="flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span>Hoàn thành khóa học khi đạt ≥ 90% bài thi cuối khóa</span>
+                    <span>Hoàn thành khóa học khi đạt ≥ {effectivePassingScore}% bài thi cuối khóa</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <BookOpen className="w-4 h-4 text-blue-600" />
@@ -1104,31 +1489,57 @@ export function CoursePlayer() {
             {/* TAB 2: Q&A DISCUSSIONS */}
             {activeTab === 'qa' && (
               <div className="space-y-6">
-                {/* Form đặt câu hỏi mới */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
-                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-blue-600" />
-                    Đặt câu hỏi cho bài học này
-                  </h4>
-                  <textarea
-                    rows={3}
-                    placeholder="Nhập thắc mắc của bạn về nội dung bài giảng, cú pháp code hoặc bài tập..."
-                    value={newQuestionContent}
-                    onChange={(e) => setNewQuestionContent(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                  <div className="flex justify-end">
+                {/* Form đặt câu hỏi mới (chỉ mở cho học viên đã ghi danh hoặc Giảng viên/Admin) */}
+                {canParticipateInQA ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+                    <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-blue-600" />
+                      Đặt câu hỏi cho bài học này
+                    </h4>
+                    <textarea
+                      rows={3}
+                      placeholder="Nhập thắc mắc của bạn về nội dung bài giảng, cú pháp code hoặc bài tập..."
+                      value={newQuestionContent}
+                      onChange={(e) => setNewQuestionContent(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        onClick={() => createQuestionMutation.mutate()}
+                        disabled={!newQuestionContent.trim() || createQuestionMutation.isPending}
+                        className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold px-4"
+                      >
+                        <Send className="w-3.5 h-3.5 mr-1.5" />
+                        {createQuestionMutation.isPending ? 'Đang gửi...' : 'Gửi câu hỏi'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <h4 className="text-xs sm:text-sm font-bold text-amber-900">
+                        Tham gia Hỏi đáp &amp; Thảo luận cùng Giảng viên
+                      </h4>
+                      <p className="text-xs text-amber-800/90">
+                        {!isAuthenticated
+                          ? 'Vui lòng đăng nhập và ghi danh khóa học để đặt câu hỏi hoặc phản hồi thảo luận.'
+                          : 'Bạn cần ghi danh vào khóa học này để đặt câu hỏi và trao đổi trong bài học.'}
+                      </p>
+                    </div>
                     <Button
                       size="sm"
-                      onClick={() => createQuestionMutation.mutate()}
-                      disabled={!newQuestionContent.trim() || createQuestionMutation.isPending}
-                      className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold px-4"
+                      onClick={() =>
+                        !isAuthenticated
+                          ? navigate(`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`)
+                          : navigate(`/courses/${slug}`)
+                      }
+                      className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shrink-0"
                     >
-                      <Send className="w-3.5 h-3.5 mr-1.5" />
-                      {createQuestionMutation.isPending ? 'Đang gửi...' : 'Gửi câu hỏi'}
+                      {!isAuthenticated ? 'Đăng nhập ngay' : 'Xem & Ghi danh khóa học'}
                     </Button>
                   </div>
-                </div>
+                )}
 
                 {/* Danh sách câu hỏi */}
                 {discussions.length === 0 ? (
@@ -1153,9 +1564,13 @@ export function CoursePlayer() {
 
                       const role = question.userId?.role;
                       const isQuestionAuthor = question.userId?._id === user?.id;
-                      const isInstructorOfCourse = course.instructorId?._id === user?.id;
+                      const isInstructorOfCourse = Boolean(
+                        user?.id &&
+                        ((course.instructorId as any)?._id === user.id || (course.instructorId as any) === user.id)
+                      );
                       const isAdmin = user?.role === 'admin' || (user?.role as string) === 'super_admin';
                       const canDeleteQuestion = isQuestionAuthor || isInstructorOfCourse || isAdmin;
+                      const questionAvatar = (question.userId?.profile as any)?.avatar || question.userId?.avatar;
 
                       return (
                         <div
@@ -1169,8 +1584,8 @@ export function CoursePlayer() {
                                 className="w-9 h-9 rounded-full bg-blue-100 border border-blue-200 text-blue-700 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden hover:opacity-85 transition-opacity"
                                 title="Xem hồ sơ người dùng"
                               >
-                                {question.userId?.avatar ? (
-                                  <img src={question.userId.avatar} alt={authorName} className="w-full h-full object-cover" />
+                                {questionAvatar ? (
+                                  <img src={questionAvatar} alt={authorName} className="w-full h-full object-cover" />
                                 ) : (
                                   authorName.charAt(0).toUpperCase()
                                 )}
@@ -1222,21 +1637,23 @@ export function CoursePlayer() {
                           </p>
 
                           <div className="pl-12 pt-1 flex items-center gap-4">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (replyingToId === question._id) {
-                                  setReplyingToId(null);
-                                } else {
-                                  setReplyingToId(question._id);
-                                  setReplyContent('');
-                                }
-                              }}
-                              className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1 transition-colors"
-                            >
-                              <Reply className="w-3.5 h-3.5" />
-                              {replyingToId === question._id ? 'Đóng' : 'Trả lời'}
-                            </button>
+                            {canParticipateInQA && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (replyingToId === question._id) {
+                                    setReplyingToId(null);
+                                  } else {
+                                    setReplyingToId(question._id);
+                                    setReplyContent('');
+                                  }
+                                }}
+                                className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1 transition-colors"
+                              >
+                                <Reply className="w-3.5 h-3.5" />
+                                {replyingToId === question._id ? 'Đóng' : 'Trả lời'}
+                              </button>
+                            )}
                             {question.replyCount ? (
                               <span className="text-[11px] text-slate-500 font-medium">
                                 {question.replyCount} phản hồi
@@ -1288,6 +1705,7 @@ export function CoursePlayer() {
                                 const replyRole = reply.userId?.role;
                                 const isReplyAuthor = reply.userId?._id === user?.id;
                                 const canDeleteReply = isReplyAuthor || isInstructorOfCourse || isAdmin;
+                                const replyAvatar = (reply.userId?.profile as any)?.avatar || reply.userId?.avatar;
 
                                 return (
                                   <div
@@ -1301,8 +1719,8 @@ export function CoursePlayer() {
                                           className="w-7 h-7 rounded-full bg-slate-200 border border-slate-300 text-slate-700 flex items-center justify-center font-bold text-[11px] shrink-0 overflow-hidden hover:opacity-85 transition-opacity"
                                           title="Xem hồ sơ người dùng"
                                         >
-                                          {reply.userId?.avatar ? (
-                                            <img src={reply.userId.avatar} alt={replyAuthorName} className="w-full h-full object-cover" />
+                                          {replyAvatar ? (
+                                            <img src={replyAvatar} alt={replyAuthorName} className="w-full h-full object-cover" />
                                           ) : (
                                             replyAuthorName.charAt(0).toUpperCase()
                                           )}
@@ -1401,55 +1819,121 @@ export function CoursePlayer() {
                         const isSelected = activeLessonId === lesson._id;
                         const isCompleted = completedLessonIds.includes(lesson._id);
                         const isLocked = !isEnrolled && lesson.isLocked;
+                        const isQuizPrerequisiteLocked =
+                          lesson.type === 'quiz' &&
+                          isEnrolled &&
+                          !isInspectorMode &&
+                          !isLoadingProgress &&
+                          !isQuizUnlocked;
+                        const canManualToggle =
+                          isEnrolled && !isInspectorMode && lesson.type !== 'quiz';
+                        const isTogglingThis = togglingLessonId === lesson._id;
 
                         return (
                           <li key={lesson._id}>
-                            <button
-                              type="button"
-                              onClick={() => selectLesson(lesson._id)}
-                              className={`w-full text-left p-2.5 rounded-xl text-xs flex items-center justify-between transition-all ${
+                            <div
+                              className={`w-full rounded-xl text-xs flex items-center gap-1.5 transition-all ${
                                 isSelected
                                   ? 'bg-blue-50 text-blue-700 font-bold border-l-4 border-blue-600 shadow-2xs'
-                                  : isLocked
-                                  ? 'text-slate-400 hover:bg-slate-50 opacity-80'
+                                  : isLocked || isQuizPrerequisiteLocked
+                                  ? 'text-slate-400 hover:bg-slate-50 opacity-85'
                                   : 'text-slate-700 hover:bg-slate-100/80 font-medium'
                               }`}
                             >
-                              <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                                {isCompleted ? (
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                ) : isLocked ? (
-                                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                ) : lesson.type === 'video' ? (
-                                  <PlayCircle className={`w-4 h-4 shrink-0 ${isSelected ? 'text-blue-600' : 'text-slate-400'}`} />
-                                ) : lesson.type === 'quiz' ? (
-                                  <HelpCircle className={`w-4 h-4 shrink-0 ${isSelected ? 'text-amber-500' : 'text-amber-600'}`} />
-                                ) : (
-                                  <FileText className={`w-4 h-4 shrink-0 ${isSelected ? 'text-blue-600' : 'text-slate-400'}`} />
-                                )}
+                              {canManualToggle && (
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={isCompleted}
+                                  aria-label={
+                                    isCompleted
+                                      ? `Bỏ đánh dấu hoàn thành bài ${lesson.title}`
+                                      : `Đánh dấu đã học xong bài ${lesson.title}`
+                                  }
+                                  title={
+                                    isCompleted
+                                      ? 'Đã học xong (bấm để bỏ đánh dấu)'
+                                      : 'Tích đánh dấu đã học xong'
+                                  }
+                                  disabled={isTogglingThis}
+                                  onClick={() => handleToggleLessonComplete(lesson._id)}
+                                  className="pl-2.5 py-2.5 shrink-0 flex items-center justify-center focus:outline-none disabled:opacity-50"
+                                >
+                                  {isTogglingThis ? (
+                                    <span className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin block" />
+                                  ) : isCompleted ? (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                                  ) : (
+                                    <span className="w-4 h-4 rounded-full border-2 border-slate-300 hover:border-blue-500 transition-colors block bg-white" />
+                                  )}
+                                </button>
+                              )}
 
-                                <span className="truncate">{lesson.title}</span>
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => selectLesson(lesson._id)}
+                                className={`flex-1 min-w-0 text-left py-2.5 pr-2.5 flex items-center justify-between gap-2 ${
+                                  canManualToggle ? 'pl-0.5' : 'pl-2.5'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {!canManualToggle && isCompleted ? (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                  ) : isLocked ? (
+                                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  ) : isQuizPrerequisiteLocked ? (
+                                    <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                  ) : lesson.type === 'video' ? (
+                                    <PlayCircle
+                                      className={`w-4 h-4 shrink-0 ${
+                                        isSelected ? 'text-blue-600' : 'text-slate-400'
+                                      }`}
+                                    />
+                                  ) : lesson.type === 'quiz' ? (
+                                    <HelpCircle
+                                      className={`w-4 h-4 shrink-0 ${
+                                        isSelected ? 'text-amber-500' : 'text-amber-600'
+                                      }`}
+                                    />
+                                  ) : (
+                                    <FileText
+                                      className={`w-4 h-4 shrink-0 ${
+                                        isSelected ? 'text-blue-600' : 'text-slate-400'
+                                      }`}
+                                    />
+                                  )}
 
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {lesson.type === 'quiz' && (
-                                  <span className="text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-bold">
-                                    Kiểm tra
-                                  </span>
-                                )}
-                                {lesson.isPreview && !isEnrolled && (
-                                  <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.2 rounded font-semibold">
-                                    Học thử
-                                  </span>
-                                )}
-                                {lesson.type === 'video' && lesson.content?.duration && (
-                                  <span className="text-[10px] text-slate-400">
-                                    {Math.floor(lesson.content.duration / 60)}:
-                                    {(lesson.content.duration % 60).toString().padStart(2, '0')}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
+                                  <span className="truncate">{lesson.title}</span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {isQuizPrerequisiteLocked ? (
+                                    <span className="text-[9px] bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
+                                      {completedNonQuizLessons.length}/{nonQuizLessons.length} bài
+                                    </span>
+                                  ) : lesson.type === 'quiz' ? (
+                                    <span className="text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-bold">
+                                      Kiểm tra
+                                    </span>
+                                  ) : null}
+                                  {lesson.isPreview && !isEnrolled && (
+                                    <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.2 rounded font-semibold">
+                                      Học thử
+                                    </span>
+                                  )}
+                                  {lesson.type === 'video' &&
+                                    formatLessonDuration(
+                                      lesson.content?.videoDuration ?? lesson.content?.duration
+                                    ) && (
+                                      <span className="text-[10px] text-slate-400">
+                                        {formatLessonDuration(
+                                          lesson.content?.videoDuration ?? lesson.content?.duration
+                                        )}
+                                      </span>
+                                    )}
+                                </div>
+                              </button>
+                            </div>
                           </li>
                         );
                       })}

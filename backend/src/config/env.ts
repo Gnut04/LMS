@@ -64,7 +64,8 @@ const envSchema = z.object({
 
   // Rate Limiting
   RATE_LIMIT_WINDOW_MS: z.coerce.number().positive().default(900000), // 15 minutes
-  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().positive().default(100),
+  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().positive().default(1000),
+  MEDIA_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().positive().default(5000),
 
   // Security Secrets (required in production)
   MEDIA_STREAM_SECRET: z.string().optional(),

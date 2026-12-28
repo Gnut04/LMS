@@ -19,8 +19,7 @@ import {
   ArrowLeft, 
   ExternalLink,
   Mail,
-  Phone,
-  Cake
+  Phone
 } from 'lucide-react';
 
 export function PublicProfile() {
@@ -124,17 +123,11 @@ export function PublicProfile() {
                         • {userData.profile.gender === 'male' ? 'Nam' : userData.profile.gender === 'female' ? 'Nữ' : 'Khác'}
                       </span>
                     )}
-                    {userData.profile?.dateOfBirth && (
-                      <span className="flex items-center gap-1.5 text-slate-300">
-                        <Cake className="w-3.5 h-3.5 text-pink-400" />
-                        <span>Sinh ngày {new Date(userData.profile.dateOfBirth).toLocaleDateString('vi-VN')}</span>
-                      </span>
-                    )}
-                    {userData.profile?.phone && (
+                    {isInstructor && userData.profile?.phone && (
                       <a
                         href={`tel:${userData.profile.phone}`}
                         className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 hover:underline transition-colors font-medium"
-                        title="Gọi điện liên hệ"
+                        title="Gọi điện liên hệ Giảng viên"
                       >
                         <Phone className="w-3.5 h-3.5 text-emerald-400" />
                         <span>{userData.profile.phone}</span>
