@@ -3,7 +3,8 @@ import crypto from 'crypto';
 import path from 'path';
 import { Types } from 'mongoose';
 import { uploadBufferToR2, getObjectFromR2, generateVideoPresignedUploadUrl } from '../../utils/s3';
-import { validateUploadedFile } from '../../utils/fileSignature';
+import fs from 'fs';
+import { validateUploadedFile, getMaxFileSizeForFolder } from '../../utils/fileSignature';
 import {
   MediaTokenPayload,
   sanitizeStorageFileKey,
@@ -293,11 +294,11 @@ export class UploadController {
   }
 
   /**
-   * Tải file lên Cloudflare R2
+   * Tải file lên Cloudflare R2 (đọc 512 byte header từ diskStorage, luôn xóa tệp tạm trong finally)
    */
   static async uploadFile(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const file = req.file;
     try {
-      const file = req.file;
       if (!file) {
         res.status(400).json({ success: false, error: 'Không tìm thấy file tải lên' });
         return;
@@ -319,8 +320,37 @@ export class UploadController {
         return;
       }
 
+      const effectiveSize = typeof file.size === 'number' ? file.size : (file.buffer?.length || 0);
+      const maxBytes = getMaxFileSizeForFolder(safeFolder);
+      if (effectiveSize > maxBytes) {
+        res.status(413).json({
+          success: false,
+          error: `Dung lượng tệp vượt quá giới hạn cho phép (${Math.round(maxBytes / (1024 * 1024))}MB).`,
+        });
+        return;
+      }
+
+      // Chỉ đọc tối đa 512 byte đầu tiên từ đĩa để kiểm định magic bytes trước khi nạp toàn bộ tệp
+      let headBuffer: Buffer;
+      if (file.buffer) {
+        headBuffer = file.buffer.subarray(0, 512);
+      } else if (file.path) {
+        const fh = await fs.promises.open(file.path, 'r');
+        try {
+          const slice = Buffer.alloc(Math.min(512, Math.max(effectiveSize, 512)));
+          const { bytesRead } = await fh.read(slice, 0, slice.length, 0);
+          headBuffer = slice.subarray(0, bytesRead);
+        } finally {
+          await fh.close();
+        }
+      } else {
+        res.status(400).json({ success: false, error: 'Không thể đọc dữ liệu file tải lên' });
+        return;
+      }
+
       const validation = validateUploadedFile({
-        buffer: file.buffer,
+        buffer: headBuffer,
+        fileSize: effectiveSize,
         originalname: file.originalname,
         mimetype: file.mimetype,
         folder: safeFolder,
@@ -330,8 +360,9 @@ export class UploadController {
         return;
       }
 
+      const fullBuffer = file.buffer ?? (await fs.promises.readFile(file.path));
       const result = await uploadBufferToR2(
-        file.buffer,
+        fullBuffer,
         file.originalname,
         file.mimetype,
         safeFolder
@@ -349,6 +380,10 @@ export class UploadController {
       });
     } catch (error) {
       next(error);
+    } finally {
+      if (file?.path) {
+        await fs.promises.unlink(file.path).catch(() => {});
+      }
     }
   }
 

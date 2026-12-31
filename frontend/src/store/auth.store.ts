@@ -22,16 +22,22 @@ interface AuthState {
   setAuthInitializing: (initializing: boolean) => void;
   setUser: (user: User) => void;
   logout: () => void;
+  syncLogoutFromStorage: () => void;
+  syncUserFromStorage: (user: User) => void;
 }
 
 export const useAuthStore = create<AuthState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       user: null,
       accessToken: null,
       isAuthenticated: false,
       isAuthInitializing: false,
       setAuth: (user, accessToken) => {
+        const prevUser = get().user;
+        if (prevUser?.id && prevUser.id !== user.id) {
+          queryClient.clear();
+        }
         set({ user, accessToken, isAuthenticated: true, isAuthInitializing: false });
       },
       setAccessToken: (accessToken) => {
@@ -50,6 +56,24 @@ export const useAuthStore = create<AuthState>()(
           accessToken: null,
           isAuthenticated: false,
           isAuthInitializing: false,
+        });
+      },
+      syncLogoutFromStorage: () => {
+        queryClient.clear();
+        set({
+          user: null,
+          accessToken: null,
+          isAuthenticated: false,
+          isAuthInitializing: false,
+        });
+      },
+      syncUserFromStorage: (user) => {
+        queryClient.clear();
+        set({
+          user,
+          accessToken: null,
+          isAuthenticated: true,
+          isAuthInitializing: true,
         });
       },
     }),

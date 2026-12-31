@@ -6,17 +6,17 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
-import { 
-  Bell, 
-  CheckCheck, 
-  CheckCircle2, 
-  XCircle, 
-  Clock, 
-  DollarSign, 
-  Wallet, 
-  GraduationCap, 
-  MessageSquare, 
+import { useNavigate, useLocation } from 'react-router-dom';
+import {
+  Bell,
+  CheckCheck,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  DollarSign,
+  Wallet,
+  GraduationCap,
+  MessageSquare,
   Info
 } from 'lucide-react';
 import { notificationService, type NotificationItem, type NotificationType } from '@/services/notification.service';
@@ -71,8 +71,11 @@ function getNotificationIcon(type: NotificationType) {
 export function NotificationBell() {
   const { isAuthenticated, accessToken } = useAuthStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
-  const [isOpen, setIsOpen] = useState(false);
+  const [openedPathname, setOpenedPathname] = useState<string | null>(null);
+  const isOpen = openedPathname === location.pathname;
+  const setIsOpen = (next: boolean) => setOpenedPathname(next ? location.pathname : null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Đếm số lượng chưa đọc (Chỉ kích hoạt khi đã có accessToken trong RAM)
@@ -115,7 +118,7 @@ export function NotificationBell() {
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
+        setOpenedPathname(null);
       }
     }
     if (isOpen) {
@@ -156,7 +159,7 @@ export function NotificationBell() {
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in duration-150">
+        <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-1rem)] bg-white rounded-2xl shadow-xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in duration-150">
           {/* Header của Dropdown */}
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
             <div className="flex items-center gap-2">
@@ -197,9 +200,8 @@ export function NotificationBell() {
                   <div
                     key={item._id}
                     onClick={() => handleNotificationClick(item)}
-                    className={`p-3.5 flex items-start gap-3 hover:bg-slate-50 transition-colors cursor-pointer text-left relative ${
-                      !item.isRead ? 'bg-blue-50/40' : ''
-                    }`}
+                    className={`p-3.5 flex items-start gap-3 hover:bg-slate-50 transition-colors cursor-pointer text-left relative ${!item.isRead ? 'bg-blue-50/40' : ''
+                      }`}
                   >
                     {/* Icon loại thông báo */}
                     <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${bg}`}>

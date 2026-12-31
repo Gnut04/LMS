@@ -20,25 +20,25 @@ import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { ProtectedVideoPlayer } from '@/components/player/ProtectedVideoPlayer';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion';
-import { 
-  ChevronLeft, 
-  PlayCircle, 
-  FileText, 
-  CheckCircle2, 
-  Lock, 
-  Menu, 
-  X, 
-  ChevronRight, 
-  BookOpen, 
-  Download, 
-  MessageSquare, 
-  Send, 
-  ShieldCheck, 
-  GraduationCap, 
-  Trash2, 
-  Reply, 
-  HelpCircle, 
-  RotateCcw, 
+import {
+  ChevronLeft,
+  PlayCircle,
+  FileText,
+  CheckCircle2,
+  Lock,
+  Menu,
+  X,
+  ChevronRight,
+  BookOpen,
+  Download,
+  MessageSquare,
+  Send,
+  ShieldCheck,
+  GraduationCap,
+  Trash2,
+  Reply,
+  HelpCircle,
+  RotateCcw,
   ExternalLink,
   Crown,
   Eye
@@ -171,8 +171,8 @@ export function CoursePlayer() {
   );
   const isQuizUnlocked = Boolean(
     isInspectorMode ||
-      nonQuizLessons.length === 0 ||
-      (!isLoadingProgress && (progress?.canTakeQuiz ?? remainingNonQuizLessons.length === 0))
+    nonQuizLessons.length === 0 ||
+    (!isLoadingProgress && (progress?.canTakeQuiz ?? remainingNonQuizLessons.length === 0))
   );
 
   // Tự động chọn bài học đầu tiên nếu chưa chọn bài nào (ưu tiên bài nội dung chưa hoàn thành trước khi sang Quiz)
@@ -193,7 +193,10 @@ export function CoursePlayer() {
     }
   }, [allLessons, nonQuizLessons, queryLessonId, activeLessonId, completedLessonIds, setSearchParams]);
 
-  const currentLesson = allLessons.find((l) => l._id === activeLessonId) || allLessons[0];
+  const currentLesson =
+    (activeLessonId ? allLessons.find((l) => l._id === activeLessonId) : undefined) ||
+    (queryLessonId ? allLessons.find((l) => l._id === queryLessonId) : undefined) ||
+    allLessons[0];
 
   // Nếu chưa đăng nhập và bài học đang chọn không phải là bài học xem thử công khai (isPreview), chuyển về trang login kèm redirect
   useEffect(() => {
@@ -538,7 +541,7 @@ export function CoursePlayer() {
                 </span>
               </div>
               <div className="w-28 h-2.5 bg-slate-200 rounded-full overflow-hidden">
-                <div 
+                <div
                   className="h-full bg-blue-600 rounded-full transition-all duration-500 ease-out"
                   style={{ width: `${progressPercentage}%` }}
                 />
@@ -580,7 +583,7 @@ export function CoursePlayer() {
       <div className="flex-1 flex overflow-hidden relative">
         {/* Left: Main Content */}
         <main className={`flex-1 flex flex-col overflow-y-auto transition-all duration-300 ${isSidebarOpen ? 'lg:mr-96' : ''}`}>
-          
+
           {/* Course 100% Completed Banner */}
           {isEnrolled && progressPercentage === 100 && (
             <div className="bg-linear-to-r from-emerald-600 to-teal-600 text-white px-6 py-3.5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -616,7 +619,7 @@ export function CoursePlayer() {
                     Bài học <strong>"{currentLesson.title}"</strong> yêu cầu bạn phải đăng ký khóa học để có thể xem video và làm bài kiểm tra.
                   </p>
                 </div>
-                <Button 
+                <Button
                   onClick={() => navigate(`/courses/${slug}`)}
                   className="bg-blue-600 hover:bg-blue-700 text-white w-full py-5 text-sm font-semibold rounded-xl shadow-lg"
                 >
@@ -627,7 +630,7 @@ export function CoursePlayer() {
               (() => {
                 const videoUrl = currentLesson.content?.videoUrl || '';
                 const youtubeMatch = videoUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
-                
+
                 if (youtubeMatch && youtubeMatch[1]) {
                   return (
                     <iframe
@@ -657,10 +660,10 @@ export function CoursePlayer() {
                     userId={user?.id}
                     initialPosition={savedPosition}
                     onProgressUpdate={(currentTime, duration) => {
-                      if (course?._id && currentLesson?._id && isEnrolled) {
+                      if (course?._id && currentLesson?._id && isEnrolled && !isInspectorMode) {
                         enrollmentService
                           .updateVideoProgress(course._id, currentLesson._id, currentTime, duration)
-                          .catch(() => {});
+                          .catch(() => { });
                       }
                     }}
                   />
@@ -715,16 +718,15 @@ export function CoursePlayer() {
                           <div
                             className="h-full bg-amber-400 rounded-full transition-all duration-300"
                             style={{
-                              width: `${
-                                nonQuizLessons.length > 0
-                                  ? Math.min(
-                                      100,
-                                      Math.round(
-                                        (completedNonQuizLessons.length / nonQuizLessons.length) * 100
-                                      )
-                                    )
-                                  : 0
-                              }%`,
+                              width: `${nonQuizLessons.length > 0
+                                ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (completedNonQuizLessons.length / nonQuizLessons.length) * 100
+                                  )
+                                )
+                                : 0
+                                }%`,
                             }}
                           />
                         </div>
@@ -820,11 +822,10 @@ export function CoursePlayer() {
                             <div className="flex items-center gap-2">
                               <span className="text-xs font-bold text-white">Lịch sử làm bài của bạn</span>
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  quizAttemptsData.summary.hasPassed
-                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                                }`}
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${quizAttemptsData.summary.hasPassed
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                  }`}
                               >
                                 {quizAttemptsData.summary.hasPassed ? 'Đã đạt' : 'Chưa đạt'}
                               </span>
@@ -856,9 +857,8 @@ export function CoursePlayer() {
                                     Lần #{att.attemptNumber}
                                   </span>
                                   <span
-                                    className={`font-bold ${
-                                      att.passed ? 'text-emerald-400' : 'text-amber-400'
-                                    }`}
+                                    className={`font-bold ${att.passed ? 'text-emerald-400' : 'text-amber-400'
+                                      }`}
                                   >
                                     {att.score}%
                                   </span>
@@ -882,8 +882,8 @@ export function CoursePlayer() {
                                     {loadingAttemptId === att._id
                                       ? 'Đang tải...'
                                       : quizAttemptsData.summary.hasPassed
-                                      ? 'Xem đáp án'
-                                      : 'Xem lại'}
+                                        ? 'Xem đáp án'
+                                        : 'Xem lại'}
                                   </button>
                                 </div>
                               </div>
@@ -901,20 +901,18 @@ export function CoursePlayer() {
                       ) : isSummaryQuiz && quizAttemptsData ? (
                         /* ── Chế độ 1: Tổng quan sau khi đã từng làm Quiz ── */
                         <div
-                          className={`p-6 rounded-2xl border space-y-4 shadow-lg ${
-                            quizAttemptsData.summary.hasPassed
-                              ? 'bg-emerald-950/75 border-emerald-500/40 text-emerald-100'
-                              : 'bg-amber-950/70 border-amber-500/40 text-amber-100'
-                          }`}
+                          className={`p-6 rounded-2xl border space-y-4 shadow-lg ${quizAttemptsData.summary.hasPassed
+                            ? 'bg-emerald-950/75 border-emerald-500/40 text-emerald-100'
+                            : 'bg-amber-950/70 border-amber-500/40 text-amber-100'
+                            }`}
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                             <div className="flex items-center gap-3.5">
                               <div
-                                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                                  quizAttemptsData.summary.hasPassed
-                                    ? 'bg-emerald-500 text-slate-950'
-                                    : 'bg-amber-500 text-slate-950'
-                                }`}
+                                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${quizAttemptsData.summary.hasPassed
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-amber-500 text-slate-950'
+                                  }`}
                               >
                                 {quizAttemptsData.summary.hasPassed ? (
                                   <CheckCircle2 className="w-7 h-7" />
@@ -962,8 +960,8 @@ export function CoursePlayer() {
                               {loadingAttemptId !== null
                                 ? 'Đang tải...'
                                 : quizAttemptsData.summary.hasPassed
-                                ? 'Xem đáp án'
-                                : 'Xem lại bài làm gần nhất'}
+                                  ? 'Xem đáp án'
+                                  : 'Xem lại bài làm gần nhất'}
                             </Button>
 
                             <Button
@@ -986,18 +984,16 @@ export function CoursePlayer() {
                           {/* Banner Kết quả trong chế độ review */}
                           {isReviewingQuiz && quizResult && (
                             <div
-                              className={`p-5 rounded-2xl border ${
-                                quizResult.passed
-                                  ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-100'
-                                  : 'bg-amber-950/80 border-amber-500/50 text-amber-100'
-                              } space-y-3 shadow-lg`}
+                              className={`p-5 rounded-2xl border ${quizResult.passed
+                                ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-100'
+                                : 'bg-amber-950/80 border-amber-500/50 text-amber-100'
+                                } space-y-3 shadow-lg`}
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 <div className="flex items-center gap-3">
                                   <div
-                                    className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                                      quizResult.passed ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
-                                    }`}
+                                    className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${quizResult.passed ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
+                                      }`}
                                   >
                                     {quizResult.passed ? <CheckCircle2 className="w-7 h-7" /> : <RotateCcw className="w-6 h-6" />}
                                   </div>
@@ -1007,8 +1003,8 @@ export function CoursePlayer() {
                                         {quizResult.passed
                                           ? 'CHÚC MỪNG: BẠN ĐÃ VƯỢT QUA BÀI THI CUỐI KHÓA!'
                                           : quizResult.canRevealAnswers
-                                          ? 'KẾT QUẢ LƯỢT ÔN TẬP: CHƯA ĐẠT YÊU CẦU'
-                                          : 'KẾT QUẢ BÀI THI: CHƯA ĐẠT YÊU CẦU'}
+                                            ? 'KẾT QUẢ LƯỢT ÔN TẬP: CHƯA ĐẠT YÊU CẦU'
+                                            : 'KẾT QUẢ BÀI THI: CHƯA ĐẠT YÊU CẦU'}
                                       </h3>
                                       {quizResult.attemptNumber && (
                                         <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-900/80 border border-slate-700 text-slate-200">
@@ -1021,8 +1017,8 @@ export function CoursePlayer() {
                                       {quizResult.passed
                                         ? ' Khóa học của bạn đã được ghi nhận hoàn thành 100%!'
                                         : quizResult.canRevealAnswers
-                                        ? ' Trạng thái hoàn thành khóa học từ lượt đạt trước vẫn được giữ nguyên; bạn vẫn có thể đối chiếu đáp án đúng và lời giải bên dưới.'
-                                        : ` Bạn cần tối thiểu ${effectivePassingScore}% điểm số để hoàn thành bài thi cuối khóa.`}
+                                          ? ' Trạng thái hoàn thành khóa học từ lượt đạt trước vẫn được giữ nguyên; bạn vẫn có thể đối chiếu đáp án đúng và lời giải bên dưới.'
+                                          : ` Bạn cần tối thiểu ${effectivePassingScore}% điểm số để hoàn thành bài thi cuối khóa.`}
                                     </p>
                                   </div>
                                 </div>
@@ -1085,11 +1081,10 @@ export function CoursePlayer() {
 
                                     {isReviewingQuiz && (
                                       <span
-                                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
-                                          q.isCorrect
-                                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                            : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
-                                        }`}
+                                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${q.isCorrect
+                                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                                          : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                                          }`}
                                       >
                                         {q.isCorrect ? 'Đúng' : 'Sai'}
                                       </span>
@@ -1103,9 +1098,9 @@ export function CoursePlayer() {
                                       const isUserCorrectChoice = Boolean(isReviewingQuiz && isSelected && q.isCorrect);
                                       const isRevealedCorrectAnswer = Boolean(
                                         isReviewingQuiz &&
-                                          canReveal &&
-                                          typeof q.correctOption === 'number' &&
-                                          q.correctOption === optIdx
+                                        canReveal &&
+                                        typeof q.correctOption === 'number' &&
+                                        q.correctOption === optIdx
                                       );
                                       const isWrongSelected = Boolean(isReviewingQuiz && isSelected && !q.isCorrect);
                                       const isInspectorCorrect = Boolean(
@@ -1280,7 +1275,7 @@ export function CoursePlayer() {
 
                   // Nếu là Word DOC/DOCX và URL là public http -> dùng Microsoft Office Web Viewer
                   const isHttpPublic = resolvedUrl.startsWith('http://') || resolvedUrl.startsWith('https://');
-                  const officeViewerUrl = isHttpPublic 
+                  const officeViewerUrl = isHttpPublic
                     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(resolvedUrl)}`
                     : null;
 
@@ -1324,7 +1319,7 @@ export function CoursePlayer() {
                             <div>
                               <h4 className="font-bold text-white text-base mb-1">{fileName}</h4>
                               <p className="text-xs text-slate-400 leading-relaxed">
-                                {isDocx 
+                                {isDocx
                                   ? 'Tệp Word (.doc/.docx) có thể mở trực tiếp trong phần mềm văn phòng của bạn hoặc xem qua tab mới.'
                                   : 'Tài liệu đã sẵn sàng để học viên nghiên cứu.'}
                               </p>
@@ -1408,18 +1403,17 @@ export function CoursePlayer() {
                   size="sm"
                   onClick={() => handleToggleLessonComplete(currentLesson._id)}
                   disabled={togglingLessonId === currentLesson._id}
-                  className={`rounded-xl text-xs font-semibold shadow-xs ${
-                    isCurrentCompleted
-                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white'
-                  }`}
+                  className={`rounded-xl text-xs font-semibold shadow-xs ${isCurrentCompleted
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                    }`}
                 >
                   <CheckCircle2 className="w-4 h-4 mr-1.5" />
                   {togglingLessonId === currentLesson._id
                     ? 'Đang lưu...'
                     : isCurrentCompleted
-                    ? 'Đã học xong'
-                    : 'Đánh dấu đã học xong'}
+                      ? 'Đã học xong'
+                      : 'Đánh dấu đã học xong'}
                 </Button>
               )}
 
@@ -1440,22 +1434,20 @@ export function CoursePlayer() {
             <div className="flex border-b border-slate-200 gap-8 text-sm font-semibold">
               <button
                 onClick={() => setActiveTab('overview')}
-                className={`pb-3.5 transition-colors relative flex items-center gap-2 ${
-                  activeTab === 'overview'
-                    ? 'text-blue-600 border-b-2 border-blue-600'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
+                className={`pb-3.5 transition-colors relative flex items-center gap-2 ${activeTab === 'overview'
+                  ? 'text-blue-600 border-b-2 border-blue-600'
+                  : 'text-slate-500 hover:text-slate-800'
+                  }`}
               >
                 <BookOpen className="w-4 h-4" />
                 Tổng quan khóa học
               </button>
               <button
                 onClick={() => setActiveTab('qa')}
-                className={`pb-3.5 transition-colors relative flex items-center gap-2 ${
-                  activeTab === 'qa'
-                    ? 'text-blue-600 border-b-2 border-blue-600'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
+                className={`pb-3.5 transition-colors relative flex items-center gap-2 ${activeTab === 'qa'
+                  ? 'text-blue-600 border-b-2 border-blue-600'
+                  : 'text-slate-500 hover:text-slate-800'
+                  }`}
               >
                 <MessageSquare className="w-4 h-4" />
                 Hỏi đáp & Thảo luận
@@ -1472,7 +1464,7 @@ export function CoursePlayer() {
               <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
                 <h3 className="text-base font-bold text-slate-900">Về khóa học này</h3>
                 <p className="text-sm text-slate-600 leading-relaxed">{course.description}</p>
-                
+
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-6 text-xs text-slate-500">
                   <div className="flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
@@ -1579,8 +1571,8 @@ export function CoursePlayer() {
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-3">
-                              <Link 
-                                to={question.userId?._id ? `/user/${question.userId._id}` : '#'} 
+                              <Link
+                                to={question.userId?._id ? `/user/${question.userId._id}` : '#'}
                                 className="w-9 h-9 rounded-full bg-blue-100 border border-blue-200 text-blue-700 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden hover:opacity-85 transition-opacity"
                                 title="Xem hồ sơ người dùng"
                               >
@@ -1592,8 +1584,8 @@ export function CoursePlayer() {
                               </Link>
                               <div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <Link 
-                                    to={question.userId?._id ? `/user/${question.userId._id}` : '#'} 
+                                  <Link
+                                    to={question.userId?._id ? `/user/${question.userId._id}` : '#'}
                                     className="font-bold text-xs sm:text-sm text-slate-900 hover:text-blue-600 transition-colors"
                                     title="Xem hồ sơ người dùng"
                                   >
@@ -1790,9 +1782,8 @@ export function CoursePlayer() {
 
         {/* Right: Syllabus Accordion Sidebar */}
         <aside
-          className={`fixed top-16 right-0 bottom-0 w-full sm:w-96 bg-white border-l border-slate-200 flex flex-col z-20 transition-transform duration-300 shadow-sm ${
-            isSidebarOpen ? 'translate-x-0' : 'translate-x-full'
-          }`}
+          className={`fixed top-16 right-0 bottom-0 w-full sm:w-96 bg-white border-l border-slate-200 flex flex-col z-20 transition-transform duration-300 shadow-sm ${isSidebarOpen ? 'translate-x-0' : 'translate-x-full'
+            }`}
         >
           <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
             <h3 className="font-bold text-slate-900 text-sm">Nội dung khóa học</h3>
@@ -1832,13 +1823,12 @@ export function CoursePlayer() {
                         return (
                           <li key={lesson._id}>
                             <div
-                              className={`w-full rounded-xl text-xs flex items-center gap-1.5 transition-all ${
-                                isSelected
-                                  ? 'bg-blue-50 text-blue-700 font-bold border-l-4 border-blue-600 shadow-2xs'
-                                  : isLocked || isQuizPrerequisiteLocked
+                              className={`w-full rounded-xl text-xs flex items-center gap-1.5 transition-all ${isSelected
+                                ? 'bg-blue-50 text-blue-700 font-bold border-l-4 border-blue-600 shadow-2xs'
+                                : isLocked || isQuizPrerequisiteLocked
                                   ? 'text-slate-400 hover:bg-slate-50 opacity-85'
                                   : 'text-slate-700 hover:bg-slate-100/80 font-medium'
-                              }`}
+                                }`}
                             >
                               {canManualToggle && (
                                 <button
@@ -1872,9 +1862,8 @@ export function CoursePlayer() {
                               <button
                                 type="button"
                                 onClick={() => selectLesson(lesson._id)}
-                                className={`flex-1 min-w-0 text-left py-2.5 pr-2.5 flex items-center justify-between gap-2 ${
-                                  canManualToggle ? 'pl-0.5' : 'pl-2.5'
-                                }`}
+                                className={`flex-1 min-w-0 text-left py-2.5 pr-2.5 flex items-center justify-between gap-2 ${canManualToggle ? 'pl-0.5' : 'pl-2.5'
+                                  }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   {!canManualToggle && isCompleted ? (
@@ -1885,21 +1874,18 @@ export function CoursePlayer() {
                                     <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                                   ) : lesson.type === 'video' ? (
                                     <PlayCircle
-                                      className={`w-4 h-4 shrink-0 ${
-                                        isSelected ? 'text-blue-600' : 'text-slate-400'
-                                      }`}
+                                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-blue-600' : 'text-slate-400'
+                                        }`}
                                     />
                                   ) : lesson.type === 'quiz' ? (
                                     <HelpCircle
-                                      className={`w-4 h-4 shrink-0 ${
-                                        isSelected ? 'text-amber-500' : 'text-amber-600'
-                                      }`}
+                                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-amber-500' : 'text-amber-600'
+                                        }`}
                                     />
                                   ) : (
                                     <FileText
-                                      className={`w-4 h-4 shrink-0 ${
-                                        isSelected ? 'text-blue-600' : 'text-slate-400'
-                                      }`}
+                                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-blue-600' : 'text-slate-400'
+                                        }`}
                                     />
                                   )}
 

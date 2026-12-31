@@ -126,7 +126,7 @@ export interface CategoryCourseItem {
   level: string;
   status: 'draft' | 'pending_review' | 'published' | 'rejected' | 'archived';
   enrollmentCount?: number;
-  ratingAverage?: number;
+  rating?: number;
   ratingCount?: number;
   instructorId?: {
     _id: string;

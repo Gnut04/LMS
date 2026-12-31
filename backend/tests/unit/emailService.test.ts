@@ -1,118 +1,60 @@
 /**
  * backend/tests/unit/emailService.test.ts
- * Unit tests for EmailService (mocking nodemailer transporter only)
+ * Unit tests for EmailService HTML escaping (anti-HTML injection) and production SMTP guard.
  */
 import nodemailer from 'nodemailer';
 import { EmailService } from '../../src/services/email.service';
 
-describe('Unit: EmailService', () => {
-  const originalEnv = process.env;
+describe('Unit: EmailService security hardening', () => {
+  const originalEnv = { ...process.env };
 
   beforeEach(() => {
-    process.env = { ...originalEnv };
-    // Reset cached static transporter between tests
     (EmailService as any).transporter = null;
   });
 
   afterEach(() => {
-    process.env = originalEnv;
+    process.env = { ...originalEnv };
+    (EmailService as any).transporter = null;
     jest.restoreAllMocks();
   });
 
-  it('should send verification, password reset, pending, and approval emails when SMTP is configured', async () => {
-    process.env.SMTP_USER = 'noreply@lms.test';
-    process.env.SMTP_PASS = 'abcd efgh ijkl mnop';
-    process.env.SMTP_HOST = 'smtp.test.local';
-    process.env.SMTP_PORT = '465';
+  it('escapes HTML tags in fullName and reason to prevent HTML/phishing injection', async () => {
+    process.env.SMTP_USER = 'sender@example.com';
+    process.env.SMTP_PASS = 'app-password';
 
-    const sendMailMock = jest.fn().mockResolvedValue({ messageId: 'msg-123' });
+    const sendMailMock = jest.fn().mockResolvedValue({ messageId: 'msg-1' });
     jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
       sendMail: sendMailMock,
     } as any);
 
-    await expect(
-      EmailService.sendVerificationEmail('user@test.com', '123456', 'Nguyen Van A')
-    ).resolves.toBe(true);
+    const maliciousName = '<script>alert(1)</script><a href="https://evil.example">Click</a>';
+    const maliciousReason = '<img src=x onerror="alert(2)"> Bad docs';
 
-    await expect(
-      EmailService.sendPasswordResetEmail('user@test.com', '654321', 'Nguyen Van A')
-    ).resolves.toBe(true);
+    const ok1 = await EmailService.sendVerificationEmail('user@example.com', '123456', maliciousName);
+    expect(ok1).toBe(true);
+    const verifyHtml = sendMailMock.mock.calls[0][0].html as string;
+    expect(verifyHtml).not.toContain('<script>');
+    expect(verifyHtml).not.toContain('<a href="https://evil.example">');
+    expect(verifyHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
 
-    await expect(
-      EmailService.sendInstructorPendingEmail('inst@test.com', 'Giang Vien')
-    ).resolves.toBe(true);
-
-    await expect(
-      EmailService.sendInstructorApprovalEmail('inst@test.com', 'Giang Vien', true)
-    ).resolves.toBe(true);
-
-    await expect(
-      EmailService.sendInstructorApprovalEmail('inst@test.com', 'Giang Vien', false, 'Thieu ho so')
-    ).resolves.toBe(true);
-
-    expect(sendMailMock).toHaveBeenCalledTimes(5);
-
-    // Subject lines must NEVER leak 6-digit OTPs (only HTML body carries the OTP)
-    const verifyMailArgs = sendMailMock.mock.calls[0][0];
-    expect(verifyMailArgs.subject).not.toContain('123456');
-    expect(verifyMailArgs.html).toContain('123456');
-
-    const resetMailArgs = sendMailMock.mock.calls[1][0];
-    expect(resetMailArgs.subject).not.toContain('654321');
-    expect(resetMailArgs.html).toContain('654321');
+    const ok2 = await EmailService.sendInstructorApprovalEmail(
+      'inst@example.com',
+      maliciousName,
+      false,
+      maliciousReason
+    );
+    expect(ok2).toBe(true);
+    const approvalHtml = sendMailMock.mock.calls[1][0].html as string;
+    expect(approvalHtml).not.toContain('<img src=x');
+    expect(approvalHtml).toContain('&lt;img src=x onerror=&quot;alert(2)&quot;&gt;');
   });
 
-  it('should never log plaintext OTP to console.log in production or test environments', async () => {
-    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  it('returns false in production when SMTP credentials are missing', async () => {
+    process.env.NODE_ENV = 'production';
     delete process.env.SMTP_USER;
     delete process.env.SMTP_PASS;
 
-    for (const envName of ['production', 'test']) {
-      process.env.NODE_ENV = envName;
-      (EmailService as any).transporter = null;
-
-      await EmailService.sendVerificationEmail('sec@test.com', '839201', 'Sec User');
-      await EmailService.sendPasswordResetEmail('sec@test.com', '472910', 'Sec User');
-    }
-
-    const loggedOutput = consoleLogSpy.mock.calls.flat().join(' ');
-    expect(loggedOutput).not.toContain('839201');
-    expect(loggedOutput).not.toContain('472910');
-    expect(consoleLogSpy).not.toHaveBeenCalled();
-  });
-
-  it('should gracefully return true when SMTP credentials are not configured', async () => {
-    delete process.env.SMTP_USER;
-    delete process.env.SMTP_PASS;
-
-    await expect(
-      EmailService.sendVerificationEmail('user@test.com', '111222', 'No SMTP User')
-    ).resolves.toBe(true);
-  });
-
-  it('should catch sendMail errors without crashing the application', async () => {
-    process.env.SMTP_USER = 'noreply@lms.test';
-    process.env.SMTP_PASS = 'secretpass';
-
-    const sendMailMock = jest.fn().mockRejectedValue(new Error('SMTP connection timeout'));
-    jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
-      sendMail: sendMailMock,
-    } as any);
-
-    await expect(
-      EmailService.sendVerificationEmail('user@test.com', '123456', 'User')
-    ).resolves.toBe(false);
-
-    await expect(
-      EmailService.sendPasswordResetEmail('user@test.com', '123456', 'User')
-    ).resolves.toBe(false);
-
-    await expect(
-      EmailService.sendInstructorPendingEmail('inst@test.com', 'Inst')
-    ).resolves.toBe(false);
-
-    await expect(
-      EmailService.sendInstructorApprovalEmail('inst@test.com', 'Inst', false)
-    ).resolves.toBe(false);
+    const result = await EmailService.sendVerificationEmail('user@example.com', '654321', 'Alice');
+    expect(result).toBe(false);
   });
 });

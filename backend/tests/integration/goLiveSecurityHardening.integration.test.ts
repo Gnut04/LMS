@@ -341,4 +341,162 @@ describe('Integration: Go-Live Security Hardening (P0 & P1 Blockers)', () => {
     const payoutStillPending = await Payout.findById(payoutId).lean();
     expect(payoutStillPending?.status).toBe('pending');
   });
+
+  it('[AUD-P2-01/P3-01] ReviewService blocks instructor self-review (403) and returns averageRating 0 for 0 reviews', async () => {
+    const instructor = await createAndLoginUser('inst-rev@lms.test', 'instructor');
+    const category = await Category.create({ name: 'Review Test Cat', slug: 'review-test-cat' });
+    const course = await Course.create({
+      instructorId: instructor.user._id,
+      categoryId: category._id,
+      title: 'Zero Review Course',
+      slug: 'zero-review-course',
+      description: 'Test description for zero review course',
+      price: 100000,
+      status: 'published',
+    });
+
+    // 0 reviews -> averageRating MUST be 0 (not 5.0)
+    const emptyReviewsRes = await request(app).get(`/api/v1/courses/${course._id.toString()}/reviews`);
+    expect(emptyReviewsRes.status).toBe(200);
+    expect(emptyReviewsRes.body.data.stats.totalReviews).toBe(0);
+    expect(emptyReviewsRes.body.data.stats.averageRating).toBe(0);
+
+    // Instructor trying to review their own course -> 403 Forbidden
+    const selfReviewRes = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/reviews`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ rating: 5, comment: 'Self 5-star review' });
+    expect(selfReviewRes.status).toBe(403);
+  });
+
+  it('[AUD-P2-03] QuizAttempt preserves immutable question snapshot after instructor edits quiz questions', async () => {
+    const instructor = await createAndLoginUser('inst-quiz-snap@lms.test', 'instructor');
+    const student = await createAndLoginUser('stu-quiz-snap@lms.test', 'student');
+    const category = await Category.create({ name: 'Quiz Snapshot Cat', slug: 'quiz-snapshot-cat' });
+    const course = await Course.create({
+      instructorId: instructor.user._id,
+      categoryId: category._id,
+      title: 'Quiz Snapshot Course',
+      slug: 'quiz-snapshot-course',
+      description: 'Test description for quiz snapshot course',
+      price: 0,
+      isFree: true,
+      status: 'published',
+    });
+
+    const section = await Section.create({
+      courseId: course._id,
+      title: 'Section 1',
+      order: 1,
+    });
+
+    const quizLesson = await Lesson.create({
+      sectionId: section._id,
+      courseId: course._id,
+      title: 'Final Quiz',
+      type: 'quiz',
+      order: 1,
+      content: {},
+    });
+
+    await Course.findByIdAndUpdate(course._id, { totalLessons: 1 });
+
+    // Create initial quiz via instructor
+    const saveInitial = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({
+        passingScore: 80,
+        questions: [
+          {
+            question: 'Original Question 1: 2 + 2 = ?',
+            options: ['3', '4', '5'],
+            correctOption: 1,
+            explanation: '2 + 2 equals 4',
+          },
+        ],
+      });
+    expect(saveInitial.status).toBe(200);
+
+    await Course.findByIdAndUpdate(course._id, { status: 'published' });
+
+    await Enrollment.create({
+      userId: student.user._id,
+      courseId: course._id,
+      status: 'active',
+      price: 0,
+    });
+
+    // Student submits WRONG answer (attempt fails -> canRevealAnswers = false)
+    const submitFail = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}/submit`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ answers: { '0': 0 } });
+    expect(submitFail.status).toBe(200);
+    expect(submitFail.body.data.passed).toBe(false);
+    expect(submitFail.body.data.canRevealAnswers).toBe(false);
+    const failedAttemptId = submitFail.body.data.attemptId as string;
+
+    // Instructor completely replaces the quiz questions
+    const saveUpdated = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({
+        passingScore: 80,
+        questions: [
+          {
+            question: 'Brand New Question After Edit',
+            options: ['Alpha', 'Beta'],
+            correctOption: 0,
+            explanation: 'New explanation',
+          },
+        ],
+      });
+    expect(saveUpdated.status).toBe(200);
+
+    // Student views their historical attempt detail -> MUST see Original Question 1 snapshot & NO correctOption/explanation
+    const detailRes = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quizLesson._id.toString()}/my-attempts/${failedAttemptId}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.data.canRevealAnswers).toBe(false);
+    expect(detailRes.body.data.detailedResults[0].question).toBe('Original Question 1: 2 + 2 = ?');
+    expect(detailRes.body.data.detailedResults[0].options).toEqual(['3', '4', '5']);
+    expect(detailRes.body.data.detailedResults[0].correctOption).toBeUndefined();
+    expect(detailRes.body.data.detailedResults[0].explanation).toBeUndefined();
+  });
+
+  it('[AUD-P2-02] UploadController with diskStorage cleans up temp files on both valid and rejected uploads', async () => {
+    const fs = await import('fs');
+    const os = await import('os');
+    const instructor = await createAndLoginUser('inst-upload-tmp@lms.test', 'instructor');
+
+    const beforeTmp = new Set(
+      fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('lms-upload-'))
+    );
+
+    // 1. Valid PNG upload
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const okUpload = await request(app)
+      .post('/api/v1/upload?folder=thumbnails')
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' });
+    expect(okUpload.status).toBe(200);
+
+    // 2. Spoofed EXE pretending to be PNG -> rejected 400
+    const fakePng = Buffer.from('MZfake-executable-payload');
+    const badUpload = await request(app)
+      .post('/api/v1/upload?folder=thumbnails')
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .attach('file', fakePng, { filename: 'spoof.png', contentType: 'image/png' });
+    expect(badUpload.status).toBe(400);
+
+    const afterTmp = fs
+      .readdirSync(os.tmpdir())
+      .filter((f) => f.startsWith('lms-upload-') && !beforeTmp.has(f));
+    expect(afterTmp).toEqual([]);
+  });
 });

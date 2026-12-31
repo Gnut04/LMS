@@ -6,12 +6,12 @@ import { parseErrorMessage } from '@/services/api';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { 
-  Plus, 
-  Layers, 
-  Edit, 
-  Trash2, 
-  X, 
+import {
+  Plus,
+  Layers,
+  Edit,
+  Trash2,
+  X,
   FolderPlus,
   BookOpen,
   Users,
@@ -195,11 +195,10 @@ export function AdminCategories() {
             <div
               key={cat._id}
               onClick={() => setViewingCategory(cat)}
-              className={`bg-white border rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-4 cursor-pointer transition-all hover:shadow-md ${
-                viewingCategory?._id === cat._id
-                  ? 'border-blue-600 ring-2 ring-blue-100'
-                  : 'border-slate-200 hover:border-blue-300'
-              }`}
+              className={`bg-white border rounded-2xl p-5 shadow-2xs flex flex-col justify-between space-y-4 cursor-pointer transition-all hover:shadow-md ${viewingCategory?._id === cat._id
+                ? 'border-blue-600 ring-2 ring-blue-100'
+                : 'border-slate-200 hover:border-blue-300'
+                }`}
             >
               <div>
                 <div className="flex items-start justify-between gap-3 mb-2">
@@ -303,12 +302,12 @@ export function AdminCategories() {
                     course.status === 'published'
                       ? { label: 'Đã xuất bản', cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200' }
                       : course.status === 'pending_review'
-                      ? { label: 'Chờ duyệt', cls: 'bg-amber-50 text-amber-700 border border-amber-300' }
-                      : course.status === 'rejected'
-                      ? { label: 'Bị từ chối', cls: 'bg-red-50 text-red-700 border border-red-200' }
-                      : course.status === 'archived'
-                      ? { label: 'Đã lưu trữ', cls: 'bg-purple-50 text-purple-700 border border-purple-200' }
-                      : { label: 'Bản nháp', cls: 'bg-slate-100 text-slate-500 border border-slate-200' };
+                        ? { label: 'Chờ duyệt', cls: 'bg-amber-50 text-amber-700 border border-amber-300' }
+                        : course.status === 'rejected'
+                          ? { label: 'Bị từ chối', cls: 'bg-red-50 text-red-700 border border-red-200' }
+                          : course.status === 'archived'
+                            ? { label: 'Đã lưu trữ', cls: 'bg-purple-50 text-purple-700 border border-purple-200' }
+                            : { label: 'Bản nháp', cls: 'bg-slate-100 text-slate-500 border border-slate-200' };
 
                   return (
                     <div
@@ -347,10 +346,10 @@ export function AdminCategories() {
                               {course.enrollmentCount || 0} học viên
                             </span>
 
-                            {course.ratingAverage !== undefined && course.ratingAverage > 0 && (
+                            {course.rating !== undefined && course.rating > 0 && (
                               <span className="flex items-center gap-1 text-amber-500 font-semibold">
                                 <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                {course.ratingAverage.toFixed(1)}
+                                {course.rating.toFixed(1)}
                               </span>
                             )}
                           </div>

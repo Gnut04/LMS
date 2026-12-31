@@ -22,7 +22,7 @@ export class EnrollmentService {
       .populate({
         path: 'courseId',
         select: 'title slug thumbnail shortDescription totalLessons level',
-        populate: { path: 'instructorId', select: 'profile.firstName profile.lastName avatar' },
+        populate: { path: 'instructorId', select: 'profile.firstName profile.lastName profile.avatar' },
       })
       .sort({ lastAccessedAt: -1, enrolledAt: -1 })
       .lean();
@@ -293,24 +293,32 @@ export class EnrollmentService {
     const isOwner = course.instructorId.toString() === userId;
     const isAdmin = role === 'admin' || role === 'super_admin';
 
-    if (!isOwner && !isAdmin) {
-      const enrollment = await Enrollment.findOne({
-        userId,
-        courseId,
-        status: { $in: ['active', 'completed'] },
-      });
-      if (!enrollment) {
-        throw Errors.forbidden('Bạn chưa đăng ký khóa học này');
-      }
-      enrollment.lastAccessedAt = new Date();
-      await enrollment.save();
-    }
-
     const safePosition = Math.max(0, Math.floor(Number(lastPosition) || 0));
     let computedPct = 0;
     if (duration && duration > 0) {
       computedPct = Math.min(100, Math.max(0, Math.round((safePosition / duration) * 100)));
     }
+
+    const enrollment = await Enrollment.findOne({
+      userId,
+      courseId,
+      status: { $in: ['active', 'completed'] },
+    });
+
+    if (!enrollment) {
+      if (isOwner || isAdmin) {
+        // Chế độ xem trước/kiểm duyệt (Inspector mode): không ghi rác Progress vào DB
+        return {
+          completed: false,
+          lastPosition: safePosition,
+          videoProgress: computedPct,
+        };
+      }
+      throw Errors.forbidden('Bạn chưa đăng ký khóa học này');
+    }
+
+    enrollment.lastAccessedAt = new Date();
+    await enrollment.save();
 
     const existing = await Progress.findOne({ userId, courseId, lessonId }).lean();
     const nextVideoProgress = Math.max(existing?.videoProgress || 0, computedPct);

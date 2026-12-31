@@ -52,6 +52,9 @@ export function InstructorReviews() {
       toast.success(res.message || 'Đã gửi phản hồi đánh giá thành công');
       setEditingReplyId(null);
       setReplyContent('');
+      if (repliedFilter === 'false' && reviews.length <= 1 && page > 1) {
+        setPage((p) => Math.max(1, p - 1));
+      }
       queryClient.invalidateQueries({ queryKey: ['instructor-reviews-center'] });
       queryClient.invalidateQueries({ queryKey: ['course-reviews'] });
     },
@@ -131,11 +134,10 @@ export function InstructorReviews() {
                 setRepliedFilter(tab.id as any);
                 setPage(1);
               }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                repliedFilter === tab.id
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-              }`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${repliedFilter === tab.id
+                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
             >
               {tab.label}
             </button>
@@ -176,11 +178,10 @@ export function InstructorReviews() {
                           {[1, 2, 3, 4, 5].map((s) => (
                             <Star
                               key={s}
-                              className={`w-3.5 h-3.5 ${
-                                s <= rev.rating
-                                  ? 'text-amber-400 fill-amber-400'
-                                  : 'text-slate-200'
-                              }`}
+                              className={`w-3.5 h-3.5 ${s <= rev.rating
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-slate-200'
+                                }`}
                             />
                           ))}
                         </div>

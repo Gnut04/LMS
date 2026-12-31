@@ -6,9 +6,9 @@ import { toast } from '@/store/toast.store';
 import { useAuthStore } from '@/store/auth.store';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { 
-  Search, 
-  Ban, 
+import {
+  Search,
+  Ban,
   CheckCircle
 } from 'lucide-react';
 
@@ -223,7 +223,7 @@ export function AdminUsers() {
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-900 text-white border border-slate-700">
                             Super Admin
                           </span>
-                        ) : u.role === 'admin' ? (
+                        ) : u.role === 'admin' && (!isCurrentUserSuperAdmin || isMe) ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
                             Admin
                           </span>
@@ -262,11 +262,10 @@ export function AdminUsers() {
                             size="sm"
                             onClick={() => handleToggleBan(u)}
                             disabled={toggleBanMutation.isPending}
-                            className={`h-7 px-2.5 rounded-lg text-xs font-medium ${
-                              isBanned
-                                ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50'
-                                : 'text-red-500 hover:text-red-700 hover:bg-red-50'
-                            }`}
+                            className={`h-7 px-2.5 rounded-lg text-xs font-medium ${isBanned
+                              ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50'
+                              : 'text-red-500 hover:text-red-700 hover:bg-red-50'
+                              }`}
                           >
                             {isBanned ? 'Mở khóa' : 'Khóa tài khoản'}
                           </Button>
@@ -316,8 +315,8 @@ export function AdminUsers() {
               {userConfirm.type === 'role'
                 ? 'Xác nhận thay đổi vai trò'
                 : userConfirm.nextBanned
-                ? 'Xác nhận khóa tài khoản'
-                : 'Xác nhận mở khóa tài khoản'}
+                  ? 'Xác nhận khóa tài khoản'
+                  : 'Xác nhận mở khóa tài khoản'}
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
               {userConfirm.type === 'role' ? (
@@ -362,11 +361,10 @@ export function AdminUsers() {
                     });
                   }
                 }}
-                className={`text-xs font-semibold rounded-xl px-4 text-white ${
-                  userConfirm.type === 'ban' && userConfirm.nextBanned
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-blue-600 hover:bg-blue-700'
-                }`}
+                className={`text-xs font-semibold rounded-xl px-4 text-white ${userConfirm.type === 'ban' && userConfirm.nextBanned
+                  ? 'bg-red-600 hover:bg-red-700'
+                  : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
               >
                 Xác nhận
               </Button>

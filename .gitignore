@@ -85,3 +85,11 @@ docker-data/
 *.cert
 *.p12
 *.pfx
+
+# =============================================================================
+# NON-CORE DOCS, NOTES & MANUAL SCRIPTS (LOCAL ONLY)
+# =============================================================================
+docs/
+backend/src/scripts/
+walkthrough.md
+.impeccable/

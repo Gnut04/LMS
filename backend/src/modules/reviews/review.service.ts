@@ -14,7 +14,7 @@ export class ReviewService {
     if (isObjectId) return courseIdOrSlug;
 
     const course = await Course.findOne({ slug: courseIdOrSlug });
-    if (!course) throw new Error('Course not found');
+    if (!course) throw Errors.notFound('Khóa học');
     return course._id.toString();
   }
 
@@ -30,23 +30,26 @@ export class ReviewService {
     const { rating, comment } = data;
 
     if (!rating || rating < 1 || rating > 5) {
-      throw new Error('Rating must be between 1 and 5');
+      throw Errors.badRequest('Số sao đánh giá phải nằm trong khoảng từ 1 đến 5.');
     }
 
-    // 1. Kiểm tra học viên đã ghi danh khóa học chưa (hoặc là giảng viên)
     const course = await Course.findById(courseId);
-    if (!course) throw new Error('Course not found');
+    if (!course) throw Errors.notFound('Khóa học');
 
     const isInstructor = course.instructorId.toString() === userId;
-    if (!isInstructor) {
-      const enrollment = await Enrollment.findOne({
-        userId,
-        courseId,
-        status: { $in: ['active', 'completed'] },
-      });
-      if (!enrollment) {
-        throw new Error('Bạn cần đăng ký khóa học để có thể gửi đánh giá');
-      }
+    if (isInstructor) {
+      throw Errors.forbidden('Giảng viên không thể tự đánh giá khóa học của chính mình.');
+    }
+
+    const now = new Date();
+    const enrollment = await Enrollment.findOne({
+      userId,
+      courseId,
+      status: { $in: ['active', 'completed'] },
+      $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+    });
+    if (!enrollment) {
+      throw Errors.forbidden('Bạn cần đăng ký khóa học để có thể gửi đánh giá');
     }
 
     // 2. Lưu hoặc cập nhật review
@@ -60,7 +63,7 @@ export class ReviewService {
     const allReviews = await Review.find({ courseId });
     const totalReviews = allReviews.length;
     const sumRating = allReviews.reduce((sum, r) => sum + r.rating, 0);
-    const avgRating = totalReviews > 0 ? parseFloat((sumRating / totalReviews).toFixed(1)) : 5.0;
+    const avgRating = totalReviews > 0 ? parseFloat((sumRating / totalReviews).toFixed(1)) : 0;
 
     await Course.findByIdAndUpdate(courseId, {
       rating: avgRating,
@@ -82,7 +85,9 @@ export class ReviewService {
   static async getCourseReviews(courseIdOrSlug: string, page = 1, limit = 20) {
     const courseId = await this.resolveCourseId(courseIdOrSlug);
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const safePage = Math.max(1, Math.floor(Number(page)) || 1);
+    const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit)) || 20));
+    const skip = (safePage - 1) * safeLimit;
 
     const [reviews, total, allReviews] = await Promise.all([
       Review.find({ courseId })
@@ -90,7 +95,7 @@ export class ReviewService {
         .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(Number(limit))
+        .limit(safeLimit)
         .lean(),
       Review.countDocuments({ courseId }),
       Review.find({ courseId }).select('rating').lean(),
@@ -107,7 +112,7 @@ export class ReviewService {
       }
     });
 
-    const averageRating = total > 0 ? parseFloat((sumRating / total).toFixed(1)) : 5.0;
+    const averageRating = total > 0 ? parseFloat((sumRating / total).toFixed(1)) : 0;
 
     return {
       reviews,
@@ -188,10 +193,10 @@ export class ReviewService {
     const averageRating =
       totalAll > 0
         ? Number(
-            (
-              allMatchingCourseReviews.reduce((acc, r) => acc + (r.rating || 0), 0) / totalAll
-            ).toFixed(1)
-          )
+          (
+            allMatchingCourseReviews.reduce((acc, r) => acc + (r.rating || 0), 0) / totalAll
+          ).toFixed(1)
+        )
         : 0;
 
     const filter: any = { ...baseFilter };

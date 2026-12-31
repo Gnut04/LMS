@@ -8,7 +8,7 @@ import { Quiz } from '../quizzes/quiz.model';
 import { QuizAttempt } from '../quizzes/quizAttempt.model';
 import { Discussion } from '../discussions/discussion.model';
 import { Progress } from '../progress/progress.model';
-import { deleteFileFromR2, extractFileKeyFromUrl } from '../../utils/s3';
+import { deleteFileFromR2, deletePrefixFromR2, extractFileKeyFromUrl } from '../../utils/s3';
 import { signMediaToken, sanitizeStorageFileKey } from '../../utils/mediaToken';
 import { Errors } from '../../common/errors/AppError';
 import {
@@ -158,7 +158,7 @@ export class SectionService {
     assertCourseEditableByRole(course, userRole);
 
     const { title, description } = data;
-    
+
     // Find highest order
     const lastSection = await Section.findOne({ courseId }).sort({ order: -1 });
     const order = lastSection ? lastSection.order + 1 : 1;
@@ -236,6 +236,7 @@ export class SectionService {
       if (les.content?.fileUrl) {
         deleteFileFromR2(les.content.fileUrl).catch(console.error);
       }
+      deletePrefixFromR2(`hls/${les._id}`).catch(console.error);
     }
 
     if (lessons.length > 0) {

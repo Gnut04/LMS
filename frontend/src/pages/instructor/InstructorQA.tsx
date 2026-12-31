@@ -79,6 +79,9 @@ export function InstructorQA() {
     onSuccess: (_res, variables) => {
       toast.success('Đã gửi câu trả lời cho học viên');
       setReplyDrafts((prev) => ({ ...prev, [variables.parentId]: '' }));
+      if (statusFilter === 'unanswered' && items.length <= 1 && page > 1) {
+        setPage((p) => Math.max(1, p - 1));
+      }
       queryClient.invalidateQueries({ queryKey: ['instructor-qa-inbox'] });
       queryClient.invalidateQueries({ queryKey: ['lesson-discussions'] });
     },
@@ -142,11 +145,10 @@ export function InstructorQA() {
                 setStatusFilter(tab.id as any);
                 setPage(1);
               }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                statusFilter === tab.id
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-              }`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${statusFilter === tab.id
+                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
             >
               {tab.label}
             </button>
@@ -233,11 +235,10 @@ export function InstructorQA() {
                       size="sm"
                       onClick={() => pinMutation.mutate(item._id)}
                       disabled={pinMutation.isPending}
-                      className={`rounded-xl text-xs h-8 shrink-0 ${
-                        item.isPinned
-                          ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
+                      className={`rounded-xl text-xs h-8 shrink-0 ${item.isPinned
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
                     >
                       <Pin className="w-3.5 h-3.5 mr-1" />
                       {item.isPinned ? 'Bỏ ghim' : 'Ghim'}
@@ -260,11 +261,10 @@ export function InstructorQA() {
                         return (
                           <div
                             key={reply._id}
-                            className={`rounded-xl p-3 text-xs space-y-1 ${
-                              isStaff
-                                ? 'bg-blue-50/70 border border-blue-200/70'
-                                : 'bg-slate-50 border border-slate-200/70'
-                            }`}
+                            className={`rounded-xl p-3 text-xs space-y-1 ${isStaff
+                              ? 'bg-blue-50/70 border border-blue-200/70'
+                              : 'bg-slate-50 border border-slate-200/70'
+                              }`}
                           >
                             <div className="flex items-center gap-2">
                               <span className="font-bold text-slate-900">{getDisplayName(reply.userId)}</span>

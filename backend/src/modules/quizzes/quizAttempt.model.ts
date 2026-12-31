@@ -24,6 +24,10 @@ export interface IAttemptAnswer {
   answer: string | string[] | number | boolean | null;
   isCorrect?: boolean;    // null for short_answer (manual grading)
   pointsEarned: number;
+  questionText?: string;
+  options?: string[];
+  correctOption?: number;
+  explanation?: string;
 }
 
 export interface IQuizAttempt extends Document {
@@ -52,6 +56,10 @@ const AttemptAnswerSchema = new Schema<IAttemptAnswer>(
     answer: { type: Schema.Types.Mixed, default: null },
     isCorrect: { type: Boolean, default: null },
     pointsEarned: { type: Number, default: 0 },
+    questionText: { type: String },
+    options: { type: [String], default: undefined },
+    correctOption: { type: Number },
+    explanation: { type: String },
   },
   { _id: false },
 );

@@ -132,6 +132,7 @@ function matchesSignature(buffer: Buffer, ext: string): boolean {
 
 export function validateUploadedFile(params: {
   buffer: Buffer;
+  fileSize?: number;
   originalname: string;
   mimetype: string;
   folder: string;
@@ -155,7 +156,8 @@ export function validateUploadedFile(params: {
   }
 
   const maxBytes = getMaxFileSizeForFolder(params.folder);
-  if (params.buffer.length > maxBytes) {
+  const effectiveSize = params.fileSize ?? params.buffer.length;
+  if (effectiveSize > maxBytes) {
     return {
       ok: false,
       status: 413,

@@ -9,6 +9,15 @@ import nodemailer from 'nodemailer';
 import { logger } from '../utils/logger';
 import { env } from '../config/env';
 
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export class EmailService {
   private static transporter: nodemailer.Transporter | null = null;
 
@@ -25,9 +34,6 @@ export class EmailService {
           port,
           secure: port === 465,
           auth: { user, pass },
-          tls: {
-            rejectUnauthorized: false,
-          },
         });
       } else {
         // Mock transporter nếu chưa cấu hình SMTP credentials
@@ -54,6 +60,9 @@ export class EmailService {
         console.log(`[DEV-MAIL-FALLBACK] Verification OTP for ${to}: ${otp} (TTL 15m)`);
       }
 
+      const safeFullName = escapeHtml(fullName);
+      const safeOtp = escapeHtml(otp);
+
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
           <div style="text-align: center; margin-bottom: 24px;">
@@ -61,13 +70,13 @@ export class EmailService {
             <p style="color: #64748b; font-size: 14px; margin-top: 4px;">Nền tảng Học tập & Đào tạo Trực tuyến</p>
           </div>
           <div style="background-color: #ffffff; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${fullName},</h2>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${safeFullName},</h2>
             <p style="color: #475569; font-size: 14px; line-height: 1.6;">
               Cảm ơn bạn đã đăng ký tài khoản tại hệ thống LMS. Vui lòng sử dụng mã OTP bên dưới để hoàn tất việc xác thực địa chỉ email của bạn:
             </p>
             <div style="text-align: center; margin: 32px 0;">
               <div style="display: inline-block; background-color: #eff6ff; border: 2px dashed #3b82f6; border-radius: 12px; padding: 16px 36px;">
-                <span style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #1d4ed8;">${otp}</span>
+                <span style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #1d4ed8;">${safeOtp}</span>
               </div>
             </div>
             <p style="color: #64748b; font-size: 12px; line-height: 1.5; margin-bottom: 0;">
@@ -89,6 +98,12 @@ export class EmailService {
           html: htmlContent,
         });
         logger.info(`[EmailService] Đã gửi email xác thực thành công tới: ${to} (MessageID: ${info.messageId})`);
+        return true;
+      }
+
+      if (process.env.NODE_ENV === 'production') {
+        logger.error('[EmailService] Thiếu cấu hình SMTP_USER/SMTP_PASS trên môi trường Production, không thể gửi email xác thực');
+        return false;
       }
 
       return true;
@@ -113,6 +128,9 @@ export class EmailService {
         console.log(`[DEV-MAIL-FALLBACK] Password reset OTP for ${to}: ${otp} (TTL 15m)`);
       }
 
+      const safeFullName = escapeHtml(fullName);
+      const safeOtp = escapeHtml(otp);
+
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
           <div style="text-align: center; margin-bottom: 24px;">
@@ -120,13 +138,13 @@ export class EmailService {
             <p style="color: #64748b; font-size: 14px; margin-top: 4px;">Khôi phục mật khẩu tài khoản</p>
           </div>
           <div style="background-color: #ffffff; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${fullName},</h2>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${safeFullName},</h2>
             <p style="color: #475569; font-size: 14px; line-height: 1.6;">
               Hệ thống nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn. Vui lòng nhập mã xác thực OTP bên dưới để tiến hành thiết lập mật khẩu mới:
             </p>
             <div style="text-align: center; margin: 32px 0;">
               <div style="display: inline-block; background-color: #fef2f2; border: 2px dashed #ef4444; border-radius: 12px; padding: 16px 36px;">
-                <span style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #b91c1c;">${otp}</span>
+                <span style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #b91c1c;">${safeOtp}</span>
               </div>
             </div>
             <p style="color: #64748b; font-size: 12px; line-height: 1.5; margin-bottom: 0;">
@@ -148,6 +166,12 @@ export class EmailService {
           html: htmlContent,
         });
         logger.info(`[EmailService] Đã gửi email khôi phục mật khẩu thành công tới: ${to} (MessageID: ${info.messageId})`);
+        return true;
+      }
+
+      if (process.env.NODE_ENV === 'production') {
+        logger.error('[EmailService] Thiếu cấu hình SMTP_USER/SMTP_PASS trên môi trường Production, không thể gửi email khôi phục mật khẩu');
+        return false;
       }
 
       return true;
@@ -164,6 +188,7 @@ export class EmailService {
    */
   static async sendInstructorPendingEmail(to: string, fullName: string): Promise<boolean> {
     try {
+      const safeFullName = escapeHtml(fullName);
       const htmlContent = `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
           <div style="text-align: center; margin-bottom: 24px;">
@@ -171,7 +196,7 @@ export class EmailService {
             <p style="color: #64748b; font-size: 14px; margin-top: 4px;">Nền tảng Học tập & Đào tạo Trực tuyến</p>
           </div>
           <div style="background-color: #ffffff; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${fullName},</h2>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${safeFullName},</h2>
             <p style="color: #475569; font-size: 14px; line-height: 1.6;">
               Chúng tôi đã nhận được yêu cầu đăng ký trở thành <strong>Giảng viên</strong> của bạn trên hệ thống LMS Platform.
             </p>
@@ -202,6 +227,12 @@ export class EmailService {
           subject: `[LMS] Yêu cầu đăng ký Giảng viên đang chờ xét duyệt`,
           html: htmlContent,
         });
+        return true;
+      }
+
+      if (process.env.NODE_ENV === 'production') {
+        logger.error('[EmailService] Thiếu cấu hình SMTP_USER/SMTP_PASS trên môi trường Production, không thể gửi email thông báo giảng viên');
+        return false;
       }
 
       return true;
@@ -223,6 +254,8 @@ export class EmailService {
     reason?: string,
   ): Promise<boolean> {
     try {
+      const safeFullName = escapeHtml(fullName);
+      const safeReason = reason ? escapeHtml(reason) : '';
       const htmlContent = approved
         ? `
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0;">
@@ -230,7 +263,7 @@ export class EmailService {
             <h1 style="color: #2563eb; margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -0.5px;">LMS PLATFORM</h1>
           </div>
           <div style="background-color: #ffffff; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${fullName},</h2>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${safeFullName},</h2>
             <div style="background-color: #f0fdf4; border: 1px solid #86efac; border-radius: 10px; padding: 20px; margin: 20px 0; text-align: center;">
               <p style="margin: 0; color: #166534; font-size: 18px; font-weight: 700;">🎉 Chúc mừng! Yêu cầu đã được phê duyệt</p>
               <p style="margin: 8px 0 0; color: #15803d; font-size: 14px;">Bạn đã chính thức trở thành <strong>Giảng viên</strong> trên LMS Platform.</p>
@@ -254,10 +287,10 @@ export class EmailService {
             <h1 style="color: #2563eb; margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -0.5px;">LMS PLATFORM</h1>
           </div>
           <div style="background-color: #ffffff; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
-            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${fullName},</h2>
+            <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin-top: 0;">Xin chào ${safeFullName},</h2>
             <div style="background-color: #fef2f2; border: 1px solid #fca5a5; border-radius: 10px; padding: 20px; margin: 20px 0;">
               <p style="margin: 0; color: #991b1b; font-size: 16px; font-weight: 700;">Yêu cầu đăng ký Giảng viên chưa được phê duyệt</p>
-              ${reason ? `<p style="margin: 10px 0 0; color: #7f1d1d; font-size: 13px; line-height: 1.5;"><strong>Lý do:</strong> ${reason}</p>` : ''}
+              ${safeReason ? `<p style="margin: 10px 0 0; color: #7f1d1d; font-size: 13px; line-height: 1.5;"><strong>Lý do:</strong> ${safeReason}</p>` : ''}
             </div>
             <p style="color: #475569; font-size: 14px; line-height: 1.6;">
               Bạn vẫn có thể tiếp tục sử dụng tài khoản với vai trò Học viên. Nếu muốn gửi lại yêu cầu hoặc cần hỗ trợ, vui lòng liên hệ đội ngũ quản trị.
@@ -281,6 +314,12 @@ export class EmailService {
             : `[LMS] Thông báo kết quả xét duyệt yêu cầu Giảng viên`,
           html: htmlContent,
         });
+        return true;
+      }
+
+      if (process.env.NODE_ENV === 'production') {
+        logger.error('[EmailService] Thiếu cấu hình SMTP_USER/SMTP_PASS trên môi trường Production, không thể gửi email kết quả xét duyệt giảng viên');
+        return false;
       }
 
       return true;

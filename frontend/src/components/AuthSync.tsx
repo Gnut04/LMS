@@ -32,6 +32,44 @@ export function AuthSync() {
     });
   }, [isAuthenticated, accessToken, setAuthInitializing]);
 
+  // Đồng bộ trạng thái đăng xuất / đổi tài khoản giữa nhiều tab trình duyệt
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key !== 'lms-auth') return;
+      const store = useAuthStore.getState();
+
+      if (!event.newValue) {
+        restoredAttemptedRef.current = false;
+        store.syncLogoutFromStorage();
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(event.newValue);
+        const nextIsAuth = Boolean(parsed?.state?.isAuthenticated);
+        const nextUser = parsed?.state?.user ?? null;
+
+        if (!nextIsAuth || !nextUser) {
+          if (store.isAuthenticated) {
+            restoredAttemptedRef.current = false;
+            store.syncLogoutFromStorage();
+          }
+          return;
+        }
+
+        if (nextUser.id && nextUser.id !== store.user?.id) {
+          restoredAttemptedRef.current = false;
+          store.syncUserFromStorage(nextUser);
+        }
+      } catch {
+        // Bỏ qua giá trị storage không hợp lệ
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, []);
+
   const { data } = useQuery({
     queryKey: ['auth-me'],
     queryFn: () => authService.getMe(),

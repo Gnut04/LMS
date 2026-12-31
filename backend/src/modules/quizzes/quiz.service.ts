@@ -349,7 +349,7 @@ export class QuizService {
     const scorePercentage = Math.round((correctCount / totalQuestions) * 100);
     const passed = scorePercentage >= (quiz.passingScore || 90);
 
-    // Lưu lịch sử lượt làm Quiz vào QuizAttempt để phục vụ Learning Analytics & lịch sử học viên
+    // Lưu lịch sử lượt làm Quiz vào QuizAttempt (kèm snapshot câu hỏi/đáp án bất biến) để phục vụ Learning Analytics & lịch sử học viên
     const attemptNumber = (await QuizAttempt.countDocuments({ userId, lessonId: quiz.lessonId })) + 1;
     const attemptAnswers = detailedResults.map((r) => ({
       questionId: Types.ObjectId.isValid(r.questionId)
@@ -358,6 +358,10 @@ export class QuizService {
       answer: r.userOption,
       isCorrect: r.isCorrect,
       pointsEarned: r.isCorrect ? 1 : 0,
+      questionText: r.question,
+      options: Array.isArray(r.options) ? [...r.options] : [],
+      correctOption: r.correctOption,
+      explanation: r.explanation,
     }));
 
     const createdAttempt = await QuizAttempt.create({
@@ -421,12 +425,12 @@ export class QuizService {
       canRevealAnswers
         ? r
         : {
-            questionId: r.questionId,
-            question: r.question,
-            options: r.options,
-            userOption: r.userOption,
-            isCorrect: r.isCorrect,
-          }
+          questionId: r.questionId,
+          question: r.question,
+          options: r.options,
+          userOption: r.userOption,
+          isCorrect: r.isCorrect,
+        }
     );
 
     return {
@@ -539,56 +543,104 @@ export class QuizService {
 
     const canRevealAnswers = Boolean(
       attempt.passed ||
-        (await QuizAttempt.exists({
-          userId: userObjectId,
-          lessonId: lessonObjectId,
-          passed: true,
-        }))
+      (await QuizAttempt.exists({
+        userId: userObjectId,
+        lessonId: lessonObjectId,
+        passed: true,
+      }))
     );
 
     const answerList = Array.isArray(attempt.answers) ? attempt.answers : [];
-    const answerMap = new Map<string, (typeof answerList)[number]>();
-    let hasObjectIdAnswerKey = false;
-    for (const ans of answerList) {
-      const key = String(ans.questionId);
-      if (Types.ObjectId.isValid(key)) {
-        hasObjectIdAnswerKey = true;
-      }
-      answerMap.set(key, ans);
-    }
+    const hasEmbeddedSnapshot =
+      answerList.length > 0 &&
+      answerList.every(
+        (ans) =>
+          typeof ans.questionText === 'string' &&
+          ans.questionText.length > 0 &&
+          Array.isArray(ans.options) &&
+          ans.options.length > 0
+      );
 
-    const detailedResults = quiz.questions.map((q, idx) => {
-      const qIdStr = (q._id as any)?.toString();
-      let matchedAnswer = qIdStr ? answerMap.get(qIdStr) : undefined;
-      if (!matchedAnswer && !hasObjectIdAnswerKey) {
-        matchedAnswer = answerMap.get(String(idx));
-      }
+    let detailedResults: Array<{
+      questionId: string;
+      question: string;
+      options: string[];
+      userOption: number;
+      isCorrect: boolean;
+      correctOption?: number;
+      explanation?: string;
+    }>;
 
-      const userOption =
-        typeof matchedAnswer?.answer === 'number' ? matchedAnswer.answer : -1;
-      const isCorrect =
-        typeof matchedAnswer?.isCorrect === 'boolean'
-          ? matchedAnswer.isCorrect
-          : userOption === q.correctOption;
+    if (hasEmbeddedSnapshot) {
+      detailedResults = answerList.map((ans, idx) => {
+        const userOption = typeof ans.answer === 'number' ? ans.answer : -1;
+        const isCorrect =
+          typeof ans.isCorrect === 'boolean'
+            ? ans.isCorrect
+            : typeof ans.correctOption === 'number' && userOption === ans.correctOption;
 
-      const baseItem = {
-        questionId: qIdStr || String(idx),
-        question: q.question,
-        options: q.options,
-        userOption,
-        isCorrect,
-      };
-
-      if (canRevealAnswers) {
-        return {
-          ...baseItem,
-          correctOption: q.correctOption,
-          explanation: q.explanation,
+        const baseItem = {
+          questionId: String(ans.questionId ?? idx),
+          question: ans.questionText || '',
+          options: Array.isArray(ans.options) ? ans.options : [],
+          userOption,
+          isCorrect,
         };
+
+        if (canRevealAnswers) {
+          return {
+            ...baseItem,
+            correctOption: ans.correctOption,
+            explanation: ans.explanation,
+          };
+        }
+
+        return baseItem;
+      });
+    } else {
+      const answerMap = new Map<string, (typeof answerList)[number]>();
+      let hasObjectIdAnswerKey = false;
+      for (const ans of answerList) {
+        const key = String(ans.questionId);
+        if (Types.ObjectId.isValid(key)) {
+          hasObjectIdAnswerKey = true;
+        }
+        answerMap.set(key, ans);
       }
 
-      return baseItem;
-    });
+      detailedResults = quiz.questions.map((q, idx) => {
+        const qIdStr = (q._id as any)?.toString();
+        let matchedAnswer = qIdStr ? answerMap.get(qIdStr) : undefined;
+        if (!matchedAnswer && !hasObjectIdAnswerKey) {
+          matchedAnswer = answerMap.get(String(idx));
+        }
+
+        const userOption =
+          typeof matchedAnswer?.answer === 'number' ? matchedAnswer.answer : -1;
+        const isCorrect =
+          typeof matchedAnswer?.isCorrect === 'boolean'
+            ? matchedAnswer.isCorrect
+            : userOption === q.correctOption;
+
+        const baseItem = {
+          questionId: qIdStr || String(idx),
+          question: q.question,
+          options: q.options,
+          userOption,
+          isCorrect,
+        };
+
+        if (canRevealAnswers) {
+          return {
+            ...baseItem,
+            correctOption: q.correctOption,
+            explanation: q.explanation,
+          };
+        }
+
+        return baseItem;
+      });
+    }
 
     return {
       attemptId: attempt._id.toString(),

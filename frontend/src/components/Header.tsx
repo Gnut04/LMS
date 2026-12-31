@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Search, BookOpen, GraduationCap, ArrowRight, X, Receipt } from "lucide-react";
+import { Search, BookOpen, GraduationCap, ArrowRight, X, Receipt, Menu } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "./ui/button";
@@ -19,7 +19,12 @@ export function Header() {
   const location = useLocation();
   const [headerSearch, setHeaderSearch] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [dropdownPathname, setDropdownPathname] = useState<string | null>(null);
+  const [mobileMenuPathname, setMobileMenuPathname] = useState<string | null>(null);
+  const isDropdownOpen = dropdownPathname === location.pathname;
+  const isMobileMenuOpen = mobileMenuPathname === location.pathname;
+  const setIsDropdownOpen = (next: boolean) => setDropdownPathname(next ? location.pathname : null);
+  const setIsMobileMenuOpen = (next: boolean) => setMobileMenuPathname(next ? location.pathname : null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
   // Đồng bộ ô tìm kiếm trên Header với URL ?q= khi ở trang /explore
@@ -43,11 +48,14 @@ export function Header() {
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
-        setIsDropdownOpen(false);
+        setDropdownPathname(null);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsDropdownOpen(false);
+      if (e.key === "Escape") {
+        setDropdownPathname(null);
+        setMobileMenuPathname(null);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleKeyDown);
@@ -93,6 +101,7 @@ export function Header() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setIsDropdownOpen(false);
+    setIsMobileMenuOpen(false);
     if (headerSearch.trim()) {
       navigate(`/explore?q=${encodeURIComponent(headerSearch.trim())}`);
     } else {
@@ -103,9 +112,17 @@ export function Header() {
   return (
     <header className="sticky top-0 z-50 w-full border-b bg-white">
       <div className="container mx-auto px-4 h-16 flex items-center justify-between gap-4">
-        
+
         {/* Logo & Brand */}
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-3 md:gap-6">
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+            className="md:hidden p-2 -ml-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            aria-label={isMobileMenuOpen ? "Đóng menu" : "Mở menu"}
+          >
+            {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
           <Link to="/" className="flex items-center gap-2 text-primary font-bold text-2xl">
             <BookOpen className="w-8 h-8 text-blue-600" />
             <span className="text-slate-900">LMS<span className="text-blue-600">.</span></span>
@@ -137,9 +154,9 @@ export function Header() {
         {/* Search Bar + Live Search Suggestions Dropdown */}
         <div ref={searchContainerRef} className="hidden md:block flex-1 max-w-md relative">
           <form onSubmit={handleSearchSubmit} className="relative">
-            <Input 
-              type="text" 
-              placeholder="Tìm kiếm khóa học hoặc giảng viên..." 
+            <Input
+              type="text"
+              placeholder="Tìm kiếm khóa học hoặc giảng viên..."
               value={headerSearch}
               onFocus={() => setIsDropdownOpen(true)}
               onChange={(e) => {
@@ -282,7 +299,7 @@ export function Header() {
               <Receipt className="w-4 h-4" />
             </Link>
             <NotificationBell />
-            
+
             <div className="flex items-center gap-3 border-l pl-3">
               <Link to="/profile" className="flex items-center gap-2.5 hover:opacity-85 transition-opacity" title="Quản lý hồ sơ cá nhân">
                 <Avatar className="w-8 h-8 cursor-pointer border border-slate-200 shadow-2xs">
@@ -296,9 +313,9 @@ export function Header() {
                   <span className="text-[10px] text-slate-400 mt-0.5 block">Hồ sơ cá nhân</span>
                 </div>
               </Link>
-              <button 
+              <button
                 type="button"
-                className="text-xs text-slate-400 hover:text-red-600 transition-colors ml-1 cursor-pointer" 
+                className="text-xs text-slate-400 hover:text-red-600 transition-colors ml-1 cursor-pointer"
                 onClick={handleLogout}
                 title="Đăng xuất khỏi hệ thống"
               >
@@ -316,8 +333,92 @@ export function Header() {
             </Link>
           </div>
         )}
-        
+
       </div>
+
+      {/* Mobile Menu Drawer (< md) */}
+      {isMobileMenuOpen && (
+        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-3 shadow-lg">
+          <form onSubmit={handleSearchSubmit} className="relative">
+            <Input
+              type="text"
+              placeholder="Tìm kiếm khóa học hoặc giảng viên..."
+              value={headerSearch}
+              onChange={(e) => setHeaderSearch(e.target.value)}
+              className="pl-4 pr-10 rounded-xl bg-slate-50 h-10 text-sm"
+            />
+            <Button
+              type="submit"
+              size="icon"
+              variant="ghost"
+              className="absolute right-0 top-0 h-10 w-10 hover:bg-transparent"
+              aria-label="Tìm kiếm"
+            >
+              <Search className="w-4 h-4 text-slate-500" />
+            </Button>
+          </form>
+
+          <nav className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+            <Link
+              to="/explore"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors"
+            >
+              Khám phá
+            </Link>
+            <Link
+              to="/my-courses"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors"
+            >
+              Khóa học của tôi
+            </Link>
+            {isAuthenticated && (
+              <Link
+                to="/my-orders"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors"
+              >
+                Đơn hàng của tôi
+              </Link>
+            )}
+            {(user?.role === 'instructor' || user?.role === 'admin' || (user?.role as string) === 'super_admin') ? (
+              <Link
+                to="/instructor/courses"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="px-3 py-2 rounded-xl text-blue-600 font-semibold bg-blue-50 hover:bg-blue-100/70 transition-colors"
+              >
+                Studio Giảng viên
+              </Link>
+            ) : user?.instructorStatus === 'pending' ? (
+              <Link
+                to="/instructor/courses"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="px-3 py-2 rounded-xl text-amber-700 font-semibold bg-amber-50 border border-amber-200 text-xs"
+              >
+                Hồ sơ Giảng viên: Chờ duyệt
+              </Link>
+            ) : user?.instructorStatus === 'rejected' ? (
+              <Link
+                to="/instructor/courses"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="px-3 py-2 rounded-xl text-rose-700 font-semibold bg-rose-50 border border-rose-200 text-xs"
+              >
+                Hồ sơ Giảng viên: Bị từ chối
+              </Link>
+            ) : null}
+            {(user?.role === 'admin' || (user?.role as string) === 'super_admin') && (
+              <Link
+                to="/admin"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="px-3 py-2 rounded-xl text-slate-900 font-semibold bg-slate-100 border border-slate-200"
+              >
+                Trang Quản trị
+              </Link>
+            )}
+          </nav>
+        </div>
+      )}
     </header>
   );
 }

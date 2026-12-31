@@ -68,5 +68,7 @@ const NotificationSchema = new Schema<INotification>(
 
 NotificationSchema.index({ userId: 1, createdAt: -1 });
 NotificationSchema.index({ userId: 1, isRead: 1 });
+// Tự động dọn thông báo quá 90 ngày để tối ưu dung lượng MongoDB
+NotificationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 });
 
 export const Notification = model<INotification>('Notification', NotificationSchema);

@@ -344,6 +344,11 @@ export class LessonService {
 
     // Cập nhật tổng số bài học & tổng thời lượng của khóa học
     await Course.findByIdAndUpdate(section.courseId, { $inc: { totalLessons: 1 } });
+    // Khi khóa học có thêm bài mới, học viên trước đó hoàn thành 100% cần chuyển về trạng thái active
+    await Enrollment.updateMany(
+      { courseId: section.courseId, status: 'completed' },
+      { $set: { status: 'active', completedAt: null } }
+    );
     await LessonService.recalculateCourseTotalDuration(section.courseId);
 
     // Chuyển khóa học về trạng thái draft nếu đang là published hoặc rejected

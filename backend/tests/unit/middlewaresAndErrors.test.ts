@@ -71,12 +71,50 @@ describe('Unit: Error Handling & Ownership Middlewares', () => {
     errorHandler(dupErr, req, res4, next);
     expect(res4.status).toHaveBeenCalledWith(409);
 
-    // 5. Unexpected generic Error -> 500
+    // 5. Mongoose ValidationError -> 422 VALIDATION_ERROR
+    const resVal = createMockRes();
+    const valErr: any = new Error('Validation failed');
+    valErr.name = 'ValidationError';
+    valErr.errors = {
+      title: { message: 'Title is required' },
+      price: { message: 'Price must be non-negative' },
+    };
+    errorHandler(valErr, req, resVal, next);
+    expect(resVal.status).toHaveBeenCalledWith(422);
+    expect(resVal.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        error: expect.objectContaining({
+          code: 'VALIDATION_ERROR',
+          details: {
+            title: ['Title is required'],
+            price: ['Price must be non-negative'],
+          },
+        }),
+      })
+    );
+
+    // 6. MulterError LIMIT_FILE_SIZE -> 413 PAYLOAD_TOO_LARGE & generic MulterError -> 400 UPLOAD_ERROR
+    const resMulter413 = createMockRes();
+    const multerSizeErr: any = new Error('File too large');
+    multerSizeErr.name = 'MulterError';
+    multerSizeErr.code = 'LIMIT_FILE_SIZE';
+    errorHandler(multerSizeErr, req, resMulter413, next);
+    expect(resMulter413.status).toHaveBeenCalledWith(413);
+
+    const resMulter400 = createMockRes();
+    const multerOtherErr: any = new Error('Unexpected field');
+    multerOtherErr.name = 'MulterError';
+    multerOtherErr.code = 'LIMIT_UNEXPECTED_FILE';
+    errorHandler(multerOtherErr, req, resMulter400, next);
+    expect(resMulter400.status).toHaveBeenCalledWith(400);
+
+    // 7. Unexpected generic Error -> 500
     const res5 = createMockRes();
     errorHandler(new Error('Boom'), req, res5, next);
     expect(res5.status).toHaveBeenCalledWith(500);
 
-    // 6. notFoundHandler -> responds 404 JSON
+    // 8. notFoundHandler -> responds 404 JSON
     const res404Handler = createMockRes();
     notFoundHandler(req, res404Handler);
     expect(res404Handler.status).toHaveBeenCalledWith(404);

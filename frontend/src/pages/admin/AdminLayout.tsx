@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom';
+import { Outlet, NavLink, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { adminService } from '@/services/admin.service';
 import { authService } from '@/services/auth.service';
@@ -32,8 +32,12 @@ import {
 
 export function AdminLayout() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated, accessToken, isAuthInitializing, user, setAuth } = useAuthStore();
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [openedSidebarPathname, setOpenedSidebarPathname] = useState<string | null>(null);
+  const isMobileSidebarOpen = openedSidebarPathname === location.pathname;
+  const setIsMobileSidebarOpen = (next: boolean) =>
+    setOpenedSidebarPathname(next ? location.pathname : null);
   const [isRetryingSession, setIsRetryingSession] = useState(false);
 
   const handleRetrySessionRestore = async () => {
@@ -121,14 +125,14 @@ export function AdminLayout() {
     end: boolean;
     badge?: number;
   }> = [
-    { to: '/admin', label: 'Tổng quan', icon: LayoutDashboard, end: true },
-    { to: '/admin/courses', label: 'Khóa học & Kiểm duyệt', icon: BookOpen, end: false, badge: pendingCount },
-    { to: '/admin/orders', label: 'Đơn hàng & Hoàn tiền', icon: Receipt, end: false },
-    { to: '/admin/instructor-requests', label: 'Yêu cầu Giảng viên', icon: UserCheck, end: false, badge: pendingInstructorCount },
-    { to: '/admin/payouts', label: 'Quản lý Rút tiền', icon: Wallet, end: false, badge: pendingPayoutsCount },
-    { to: '/admin/users', label: 'Người dùng', icon: Users, end: false },
-    { to: '/admin/categories', label: 'Danh mục khóa học', icon: Layers, end: false },
-  ];
+      { to: '/admin', label: 'Tổng quan', icon: LayoutDashboard, end: true },
+      { to: '/admin/courses', label: 'Khóa học & Kiểm duyệt', icon: BookOpen, end: false, badge: pendingCount },
+      { to: '/admin/orders', label: 'Đơn hàng & Hoàn tiền', icon: Receipt, end: false },
+      { to: '/admin/instructor-requests', label: 'Yêu cầu Giảng viên', icon: UserCheck, end: false, badge: pendingInstructorCount },
+      { to: '/admin/payouts', label: 'Quản lý Rút tiền', icon: Wallet, end: false, badge: pendingPayoutsCount },
+      { to: '/admin/users', label: 'Người dùng', icon: Users, end: false },
+      { to: '/admin/categories', label: 'Danh mục khóa học', icon: Layers, end: false },
+    ];
 
   if (isSuperAdmin) {
     navItems.push({
@@ -177,10 +181,9 @@ export function AdminLayout() {
               end={item.end}
               onClick={onNavigate}
               className={({ isActive }) =>
-                `flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${
-                  isActive
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+                `flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${isActive
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
                 }`
               }
             >

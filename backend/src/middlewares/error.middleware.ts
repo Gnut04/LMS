@@ -73,7 +73,47 @@ export const errorHandler = (
     return;
   }
 
+  // Multer upload errors (size limit / invalid multipart field)
+  if (error.name === 'MulterError') {
+    const multerCode = (error as { code?: string }).code;
+    if (multerCode === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        success: false,
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Dung lượng tệp tải lên vượt quá giới hạn cho phép.',
+        },
+      });
+      return;
+    }
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'UPLOAD_ERROR',
+        message: error.message || 'Lỗi tải tệp lên.',
+      },
+    });
+    return;
+  }
+
   // ─── Case 3: Mongoose errors ───────────────────────────────────────────────
+  if (error.name === 'ValidationError' && 'errors' in error && (error as any).errors) {
+    const details: Record<string, string[]> = {};
+    const mongooseErrors = (error as { errors: Record<string, { message?: string }> }).errors;
+    for (const [field, errObj] of Object.entries(mongooseErrors)) {
+      details[field] = [errObj?.message || 'Giá trị không hợp lệ'];
+    }
+    res.status(422).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details,
+      },
+    });
+    return;
+  }
+
   if (error.name === 'CastError') {
     res.status(400).json({
       success: false,

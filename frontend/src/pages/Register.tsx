@@ -31,8 +31,8 @@ import { toast } from '@/store/toast.store';
 
 const registerSchema = z.object({
   role: z.enum(['student', 'instructor']),
-  firstName: z.string().min(1, { message: "Vui lòng nhập họ & tên đệm" }),
-  lastName: z.string().min(1, { message: "Vui lòng nhập tên" }),
+  firstName: z.string().trim().min(1, { message: "Vui lòng nhập họ & tên đệm" }),
+  lastName: z.string().trim().min(1, { message: "Vui lòng nhập tên" }),
   email: z.string().email({ message: "Địa chỉ email không hợp lệ" }),
   password: z.string().refine(isValidPasswordPolicy, { message: PASSWORD_POLICY_MESSAGE }),
   confirmPassword: z.string().min(6, { message: "Vui lòng nhập lại mật khẩu" }),
@@ -108,7 +108,7 @@ export function Register() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 font-sans text-slate-800">
       <div className="sm:mx-auto sm:w-full sm:max-w-md space-y-6">
-        
+
         {/* Brand Header */}
         <div className="text-center">
           <Link to="/" className="inline-flex items-center gap-2 text-slate-900 font-extrabold text-2xl tracking-tight">
@@ -129,7 +129,7 @@ export function Register() {
         <div className="bg-white border border-slate-200/90 py-8 px-6 sm:px-8 rounded-2xl shadow-xs">
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              
+
               {/* Role Selection Tabs */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Vai trò của bạn</label>
@@ -137,11 +137,10 @@ export function Register() {
                   <button
                     type="button"
                     onClick={() => form.setValue('role', 'student')}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all ${
-                      selectedRole === 'student'
-                        ? 'bg-white text-blue-600 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all ${selectedRole === 'student'
+                      ? 'bg-white text-blue-600 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     <GraduationCap className="w-4 h-4" />
                     <span>Học viên</span>
@@ -150,11 +149,10 @@ export function Register() {
                   <button
                     type="button"
                     onClick={() => form.setValue('role', 'instructor')}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all ${
-                      selectedRole === 'instructor'
-                        ? 'bg-white text-blue-600 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all ${selectedRole === 'instructor'
+                      ? 'bg-white text-blue-600 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     <Presentation className="w-4 h-4" />
                     <span>Giảng viên</span>
@@ -176,9 +174,9 @@ export function Register() {
                     <FormItem>
                       <FormLabel className="text-xs font-semibold text-slate-700">Họ & Tên đệm</FormLabel>
                       <FormControl>
-                        <Input 
-                          placeholder="Nguyễn Văn" 
-                          {...field} 
+                        <Input
+                          placeholder="Nguyễn Văn"
+                          {...field}
                           className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                         />
                       </FormControl>
@@ -194,9 +192,9 @@ export function Register() {
                     <FormItem>
                       <FormLabel className="text-xs font-semibold text-slate-700">Tên</FormLabel>
                       <FormControl>
-                        <Input 
-                          placeholder="An" 
-                          {...field} 
+                        <Input
+                          placeholder="An"
+                          {...field}
                           className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                         />
                       </FormControl>
@@ -214,10 +212,10 @@ export function Register() {
                   <FormItem>
                     <FormLabel className="text-xs font-semibold text-slate-700">Email</FormLabel>
                     <FormControl>
-                      <Input 
-                        type="email" 
-                        placeholder="tenban@example.com" 
-                        {...field} 
+                      <Input
+                        type="email"
+                        placeholder="tenban@example.com"
+                        {...field}
                         className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                       />
                     </FormControl>
@@ -235,10 +233,10 @@ export function Register() {
                     <FormLabel className="text-xs font-semibold text-slate-700">Mật khẩu</FormLabel>
                     <div className="relative">
                       <FormControl>
-                        <Input 
-                          type={showPassword ? 'text' : 'password'} 
-                          placeholder="Ít nhất 6 ký tự, gồm chữ và số" 
-                          {...field} 
+                        <Input
+                          type={showPassword ? 'text' : 'password'}
+                          placeholder="Ít nhất 6 ký tự, gồm chữ và số"
+                          {...field}
                           className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 pr-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                         />
                       </FormControl>
@@ -264,10 +262,10 @@ export function Register() {
                     <FormLabel className="text-xs font-semibold text-slate-700">Xác nhận mật khẩu</FormLabel>
                     <div className="relative">
                       <FormControl>
-                        <Input 
-                          type={showConfirmPassword ? 'text' : 'password'} 
-                          placeholder="Nhập lại mật khẩu" 
-                          {...field} 
+                        <Input
+                          type={showConfirmPassword ? 'text' : 'password'}
+                          placeholder="Nhập lại mật khẩu"
+                          {...field}
                           className="bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 rounded-xl h-10 pr-10 text-xs focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
                         />
                       </FormControl>

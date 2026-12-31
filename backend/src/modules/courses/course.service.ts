@@ -9,7 +9,7 @@ import { QuizAttempt } from '../quizzes/quizAttempt.model';
 import { Discussion } from '../discussions/discussion.model';
 import { Review } from '../reviews/review.model';
 import { Progress } from '../progress/progress.model';
-import { generateUploadUrl, deleteFileFromR2, normalizeInternalMediaUrl, extractFileKeyFromUrl } from '../../utils/s3';
+import { generateUploadUrl, deleteFileFromR2, deletePrefixFromR2, normalizeInternalMediaUrl, extractFileKeyFromUrl } from '../../utils/s3';
 import { buildVietnameseRegex } from '../../utils/vietnamese';
 import { NotificationService } from '../notifications/notification.service';
 import { Errors } from '../../common/errors/AppError';
@@ -191,7 +191,7 @@ export class CourseService {
     const course = await Course.findOne(query)
       .populate('instructorId', 'profile.firstName profile.lastName profile.avatar profile.bio')
       .populate('categoryId', 'name slug');
-    
+
     if (!course) throw Errors.notFound('Khóa học');
 
     // Nếu khóa học chưa được xuất bản công khai (status !== 'published')
@@ -202,7 +202,7 @@ export class CourseService {
         course.instructorId.toString() === user.userId
       );
       const isAdmin = user && (user.role === 'admin' || user.role === 'super_admin');
-      
+
       let isEnrolled = false;
       if (user) {
         isEnrolled = Boolean(await Enrollment.exists({
@@ -222,19 +222,25 @@ export class CourseService {
 
   static async createCourse(instructorId: string, data: any) {
     const { title, slug, description, shortDescription, thumbnail, categoryId, level, price, isFree } = data;
-    
+    if (typeof title !== 'string' || !title.trim()) {
+      throw Errors.badRequest('Tiêu đề khóa học không được để trống');
+    }
+    const trimmedTitle = title.trim();
+
     // Tạo slug nếu chưa có
-    const generatedSlug = slug || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now();
+    const generatedSlug =
+      slug ||
+      trimmedTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now();
 
     const numericPrice = Boolean(isFree) ? 0 : Math.max(0, Number(price) || 0);
     const computedIsFree = Boolean(isFree) || numericPrice === 0;
     const cleanThumbnail = normalizeInternalMediaUrl(thumbnail) || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800&q=80';
 
     const course = await Course.create({
-      title,
+      title: trimmedTitle,
       slug: generatedSlug,
       description: description || 'Mô tả khóa học đang được cập nhật...',
-      shortDescription: shortDescription || title,
+      shortDescription: shortDescription || trimmedTitle,
       thumbnail: cleanThumbnail,
       categoryId,
       instructorId,
@@ -419,6 +425,7 @@ export class CourseService {
       if (les.content?.fileUrl) {
         deleteFileFromR2(les.content.fileUrl).catch(console.error);
       }
+      deletePrefixFromR2(`hls/${les._id}`).catch(console.error);
     }
 
     await Promise.all([

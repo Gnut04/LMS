@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import crypto from 'crypto';
+import os from 'os';
+import path from 'path';
 import multer from 'multer';
 import { UploadController } from './upload.controller';
 import { protect, protectOptional } from '../../middleware/auth.middleware';
@@ -8,9 +11,17 @@ import { ROLES } from '../../common/constants/roles';
 
 const router: Router = Router();
 
-// Cấu hình Multer lưu vào memory buffer (tối đa 100MB cho fallback upload)
+// [AUD-P2-02] Dùng diskStorage trong os.tmpdir() thay cho memoryStorage để chống OOM DoS
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, os.tmpdir());
+    },
+    filename: (_req, file, cb) => {
+      const safeExt = path.extname(file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      cb(null, `lms-upload-${crypto.randomUUID()}${safeExt}`);
+    },
+  }),
   limits: {
     fileSize: 100 * 1024 * 1024, // 100MB max ceiling; stricter per-category limits enforced in UploadController
     files: 1,

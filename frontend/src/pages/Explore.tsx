@@ -314,6 +314,26 @@ export function Explore() {
     limit: 12,
   };
 
+  // Tự động kéo về trang hợp lệ nếu URL ?page= vượt quá totalPages
+  const activeTotalPages =
+    searchType === 'instructors'
+      ? instructorPagination.totalPages
+      : coursePagination.totalPages;
+  const isActiveTabFetching =
+    searchType === 'instructors' ? isFetchingInstructors : isFetchingCourses;
+
+  useEffect(() => {
+    if (!isActiveTabFetching && activeTotalPages > 0 && page > activeTotalPages) {
+      const nextParams = new URLSearchParams(searchParams);
+      if (activeTotalPages <= 1) {
+        nextParams.delete('page');
+      } else {
+        nextParams.set('page', String(activeTotalPages));
+      }
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [activeTotalPages, isActiveTabFetching, page, searchParams, setSearchParams]);
+
   const hasActiveFilters =
     Boolean(inputValue.trim()) ||
     selectedCategory !== 'all' ||
@@ -383,11 +403,10 @@ export function Explore() {
                   key={tab.id}
                   type="button"
                   onClick={() => handleScopeChange(tab.id)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors ${
-                    isActive
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors ${isActive
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
                 >
                   <Icon className="w-4 h-4" />
                   <span>{tab.label}</span>
@@ -430,11 +449,10 @@ export function Explore() {
                       setSelectedCategory('all');
                       updateFilters({ category: 'all', page: 1 });
                     }}
-                    className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                      selectedCategory === 'all'
-                        ? 'bg-blue-50 text-blue-600 font-semibold'
-                        : 'text-slate-600 hover:bg-slate-50'
-                    }`}
+                    className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${selectedCategory === 'all'
+                      ? 'bg-blue-50 text-blue-600 font-semibold'
+                      : 'text-slate-600 hover:bg-slate-50'
+                      }`}
                   >
                     <span>Tất cả danh mục</span>
                     {selectedCategory === 'all' && <Check className="w-3.5 h-3.5 text-blue-600" />}
@@ -449,11 +467,10 @@ export function Explore() {
                           setSelectedCategory(cat._id);
                           updateFilters({ category: cat._id, page: 1 });
                         }}
-                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                          isSelected
-                            ? 'bg-blue-50 text-blue-600 font-semibold'
-                            : 'text-slate-600 hover:bg-slate-50'
-                        }`}
+                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${isSelected
+                          ? 'bg-blue-50 text-blue-600 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-50'
+                          }`}
                       >
                         <span className="truncate pr-2">{cat.name}</span>
                         <span className="text-[11px] text-slate-400 shrink-0">
@@ -480,11 +497,10 @@ export function Explore() {
                           setSelectedLevel(lev.value);
                           updateFilters({ level: lev.value, page: 1 });
                         }}
-                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                          isSelected
-                            ? 'bg-blue-50 text-blue-600 font-semibold'
-                            : 'text-slate-600 hover:bg-slate-50'
-                        }`}
+                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${isSelected
+                          ? 'bg-blue-50 text-blue-600 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-50'
+                          }`}
                       >
                         <span>{lev.label}</span>
                         {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
@@ -509,11 +525,10 @@ export function Explore() {
                           setSelectedPrice(pt.value);
                           updateFilters({ priceType: pt.value, page: 1 });
                         }}
-                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                          isSelected
-                            ? 'bg-blue-50 text-blue-600 font-semibold'
-                            : 'text-slate-600 hover:bg-slate-50'
-                        }`}
+                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${isSelected
+                          ? 'bg-blue-50 text-blue-600 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-50'
+                          }`}
                       >
                         <span>{pt.label}</span>
                         {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
@@ -800,8 +815,8 @@ export function Explore() {
                         instructor={
                           course.instructorId
                             ? `${course.instructorId.profile?.firstName || ''} ${course.instructorId.profile?.lastName || ''}`.trim() ||
-                              course.instructorId.email?.split('@')[0] ||
-                              'Giảng viên LMS'
+                            course.instructorId.email?.split('@')[0] ||
+                            'Giảng viên LMS'
                             : 'Giảng viên LMS'
                         }
                         thumbnail={
