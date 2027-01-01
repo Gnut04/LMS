@@ -254,7 +254,7 @@ export class VnpayGateway implements IPaymentGateway {
         message: isSuccess ? 'Thanh toán qua VNPAY thành công!' : 'Giao dịch qua VNPAY không thành công hoặc đã bị hủy.',
         raw: query,
       };
-    } catch (error: any) {
+    } catch {
       return {
         isSuccess: false,
         orderId: query?.vnp_TxnRef || '',

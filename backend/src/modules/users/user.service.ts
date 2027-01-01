@@ -6,7 +6,7 @@
 
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
-import { User, IUserProfile } from './user.model';
+import { User } from './user.model';
 import { RefreshToken } from '../auth/refreshToken.model';
 import { Enrollment } from '../enrollments/enrollment.model';
 import { Course } from '../courses/course.model';
@@ -43,7 +43,7 @@ export class UserService {
     if (user.status === 'banned') {
       throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên');
     }
-    if (user.deletedAt != null || user.status !== 'active') {
+    if (Boolean(user.deletedAt) || user.status !== 'active') {
       throw new AppError(
         'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa',
         403,

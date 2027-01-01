@@ -33,6 +33,7 @@ services:
         max-file: "5"
 
   api:
+    image: ${LMS_API_IMAGE:-ghcr.io/${GHCR_OWNER:-your-org}/lms-api:latest}
     build:
       context: .
       dockerfile: docker/Dockerfile.api
@@ -104,6 +105,7 @@ services:
         max-file: "5"
 
   web:
+    image: ${LMS_WEB_IMAGE:-ghcr.io/${GHCR_OWNER:-your-org}/lms-web:latest}
     build:
       context: .
       dockerfile: docker/Dockerfile.web

@@ -8,7 +8,6 @@ import { Payout, IBankInfo } from './payout.model';
 import { InstructorWallet } from './instructorWallet.model';
 import { Course } from '../courses/course.model';
 import { Enrollment } from '../enrollments/enrollment.model';
-import { User } from '../users/user.model';
 import { NotificationService } from '../notifications/notification.service';
 import { Errors } from '../../common/errors/AppError';
 import {

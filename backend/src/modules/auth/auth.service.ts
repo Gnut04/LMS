@@ -457,7 +457,7 @@ export class AuthService {
     if (user.status === 'banned') {
       throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
     }
-    if (user.deletedAt != null || user.status === 'inactive') {
+    if (Boolean(user.deletedAt) || user.status === 'inactive') {
       throw new AppError(
         'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
         403,
@@ -660,7 +660,7 @@ export class AuthService {
       throw Errors.accountBanned('Tài khoản của bạn đã bị khóa bởi Quản trị viên.');
     }
 
-    if (user.deletedAt != null || user.status !== 'active') {
+    if (Boolean(user.deletedAt) || user.status !== 'active') {
       await AuthService.revokeAllUserSessions(user._id.toString(), 'user_inactive');
       throw new AppError(
         'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',

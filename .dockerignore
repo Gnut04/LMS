@@ -1,0 +1,31 @@
+# Git & VCS
+.git
+.github
+.husky
+.gitignore
+
+# Dependencies & Build artifacts
+node_modules
+**/node_modules
+**/dist
+**/coverage
+
+# Environment & Secrets (NEVER bake into Docker layers)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+docker/mongo-keyfile
+
+# Runtime uploads & logs
+backend/uploads
+backend/logs
+*.log
+
+# Editor, docs & internal tooling
+.aistudio
+.impeccable
+.vscode
+docs
+*.md

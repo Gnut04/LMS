@@ -9,7 +9,6 @@ import { QuizAttempt } from '../quizzes/quizAttempt.model';
 import { Discussion } from '../discussions/discussion.model';
 import { Progress } from '../progress/progress.model';
 import {
-  deleteFileFromR2,
   deletePrefixFromR2,
   extractFileKeyFromUrl,
   normalizeInternalMediaUrl,
@@ -127,7 +126,7 @@ export class LessonService {
       if (dbUser.status === 'banned') {
         throw Errors.accountBanned('Tài khoản của bạn không hợp lệ hoặc đã bị khóa.');
       }
-      if (dbUser.deletedAt != null || dbUser.status !== 'active') {
+      if (Boolean(dbUser.deletedAt) || dbUser.status !== 'active') {
         throw new AppError(
           'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
           403,

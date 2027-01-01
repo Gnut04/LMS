@@ -102,4 +102,4 @@ process.on('unhandledRejection', (reason: unknown) => {
   void shutdown('unhandledRejection', 1);
 });
 
-startServer();
+void startServer();

@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import { LessonService } from './lesson.service';
-import { Section } from '../sections/section.model';
 
 export class LessonController {
   static async getBySection(req: Request, res: Response, next: NextFunction): Promise<void> {

@@ -63,7 +63,7 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
       });
       return;
     }
-    if (user.deletedAt != null || user.status !== 'active') {
+    if (user.deletedAt !== null && user.deletedAt !== undefined || user.status !== 'active') {
       res.status(403).json({
         error: 'Tài khoản của bạn hiện không hoạt động hoặc đã bị vô hiệu hóa.',
         code: 'ACCOUNT_INACTIVE',
@@ -87,7 +87,7 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
       sessionId: decoded.sessionId,
     };
     next();
-  } catch (err) {
+  } catch {
     res.status(401).json({ error: 'Not authorized to access this route, token invalid or expired' });
     return;
   }
@@ -116,7 +116,7 @@ export const protectOptional = async (
   try {
     const decoded = verifyAccessToken(token);
     const user = await User.findById(decoded.userId).select('status role deletedAt');
-    if (user && user.status === 'active' && user.deletedAt == null) {
+    if (user && user.status === 'active' && (user.deletedAt === null || user.deletedAt === undefined)) {
       const sessionValid = await isSessionActive(decoded.userId, decoded.sessionId);
       if (sessionValid) {
         req.user = {
@@ -127,7 +127,7 @@ export const protectOptional = async (
       }
     }
     next();
-  } catch (err) {
+  } catch {
     // If token invalid, proceed without req.user
     next();
   }

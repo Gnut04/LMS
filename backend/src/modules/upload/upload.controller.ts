@@ -151,7 +151,7 @@ async function verifyLessonPlaybackAccess(
       error: 'Tài khoản không hợp lệ hoặc đã bị khóa.',
     };
   }
-  if (user.deletedAt != null || user.status !== 'active') {
+  if (Boolean(user.deletedAt) || user.status !== 'active') {
     return {
       ok: false,
       status: 403,
