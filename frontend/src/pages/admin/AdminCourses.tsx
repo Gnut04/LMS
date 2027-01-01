@@ -4,6 +4,7 @@ import { adminService, type AdminCourseItem } from '@/services/admin.service';
 import { courseService, type Category } from '@/services/course.service';
 import { sectionService } from '@/services/section.service';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,10 +23,12 @@ import {
   Ban,
   Archive
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 export function AdminCourses() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const targetCourseId = searchParams.get('courseId');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('all');
@@ -58,7 +61,7 @@ export function AdminCourses() {
 
   // Fetch danh sách khóa học (chu kỳ 30s tránh chạm ngưỡng Rate Limit 429)
   const { data, isLoading, isFetching, refetch: refetchAdminCourses } = useQuery({
-    queryKey: ['admin-courses', debouncedSearch, selectedStatus, selectedCategory, page],
+    queryKey: ['admin-courses', debouncedSearch, selectedStatus, selectedCategory, page, targetCourseId],
     queryFn: () =>
       adminService.getCourses({
         q: debouncedSearch || undefined,
@@ -66,10 +69,13 @@ export function AdminCourses() {
         categoryId: selectedCategory,
         page,
         limit: 15,
+        focusId: page === 1 && targetCourseId ? targetCourseId : undefined,
       }),
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
   });
+
+  const { highlightedId } = useHighlightTarget(targetCourseId, !isLoading && Boolean(data));
 
   const responseData = (data as any)?.data;
   const courses: AdminCourseItem[] = responseData?.courses || [];
@@ -300,7 +306,13 @@ export function AdminCourses() {
                   const isArchived = course.status === 'archived';
 
                   return (
-                    <tr key={course._id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={course._id}
+                      data-highlight-id={course._id}
+                      className={`hover:bg-slate-50/80 transition-colors ${
+                        highlightedId === course._id ? 'notification-highlight-target' : ''
+                      }`}
+                    >
                       {/* Course info */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">

@@ -5,10 +5,12 @@
  */
 
 import { useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { payoutService, type PayoutItem } from '@/services/payout.service';
 import { adminService } from '@/services/admin.service';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { exportToCsv } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
@@ -26,9 +28,26 @@ import {
   Download
 } from 'lucide-react';
 
+type PayoutStatusFilter = 'all' | 'pending' | 'completed' | 'rejected' | 'cancelled';
+
 export function AdminPayouts() {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'rejected' | 'cancelled'>('pending');
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const targetPayoutId = searchParams.get('payoutId');
+
+  const [statusOverride, setStatusOverride] = useState<{
+    key: string;
+    status: PayoutStatusFilter;
+  } | null>(null);
+  const statusFilter: PayoutStatusFilter =
+    statusOverride && statusOverride.key === location.key
+      ? statusOverride.status
+      : targetPayoutId
+      ? 'all'
+      : 'pending';
+  const setStatusFilter = (status: PayoutStatusFilter) =>
+    setStatusOverride({ key: location.key, status });
   const [searchKeyword, setSearchKeyword] = useState('');
 
   // Modal xử lý duyệt / từ chối
@@ -44,6 +63,8 @@ export function AdminPayouts() {
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
   });
+
+  const { highlightedId } = useHighlightTarget(targetPayoutId, !isLoading);
 
   // Tận dụng cache ['admin-stats'] từ AdminLayout để đếm chính xác tổng yêu cầu chờ duyệt bất kể đang ở tab lọc nào
   const { data: statsData } = useQuery({
@@ -247,7 +268,13 @@ export function AdminPayouts() {
                   const instructorName = `${payout.instructorId?.profile?.firstName || ''} ${payout.instructorId?.profile?.lastName || ''}`.trim() || payout.instructorId?.email?.split('@')[0] || 'Giảng viên';
 
                   return (
-                    <tr key={payout._id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={payout._id}
+                      data-highlight-id={payout._id}
+                      className={`hover:bg-slate-50/80 transition-colors ${
+                        highlightedId === payout._id ? 'notification-highlight-target' : ''
+                      }`}
+                    >
                       {/* Instructor Info */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2.5">

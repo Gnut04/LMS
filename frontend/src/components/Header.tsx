@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Search, BookOpen, GraduationCap, ArrowRight, X, Receipt, Menu } from "lucide-react";
+import { Search, BookOpen, GraduationCap, ArrowRight, X, Receipt, Menu, ShoppingCart } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "./ui/button";
@@ -10,11 +10,12 @@ import { queryClient } from "@/lib/queryClient";
 import { authService } from "@/services/auth.service";
 import { courseService } from "@/services/course.service";
 import { userService } from "@/services/user.service";
+import { cartService } from "@/services/cart.service";
 import { toast } from "@/store/toast.store";
 import { NotificationBell } from "./NotificationBell";
 
 export function Header() {
-  const { isAuthenticated, user, logout } = useAuthStore();
+  const { isAuthenticated, accessToken, user, logout } = useAuthStore();
   const navigate = useNavigate();
   const location = useLocation();
   const [headerSearch, setHeaderSearch] = useState("");
@@ -80,6 +81,14 @@ export function Header() {
     enabled: shouldFetchSuggestions,
     staleTime: 30000,
   });
+
+  const { data: cartData } = useQuery({
+    queryKey: ["cart"],
+    queryFn: () => cartService.getCart(),
+    enabled: isAuthenticated && !!accessToken,
+    staleTime: 30000,
+  });
+  const cartCount = cartData?.itemCount || 0;
 
   const suggestedCourses: any[] = (suggestedCoursesRes as any)?.courses || [];
   const suggestedInstructors = suggestedInstructorsRes?.instructors || [];
@@ -291,6 +300,19 @@ export function Header() {
         {isAuthenticated ? (
           <div className="flex items-center gap-3">
             <Link
+              to="/cart"
+              className="relative p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 transition-colors"
+              title="Giỏ hàng"
+              aria-label="Giỏ hàng"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              {cartCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] bg-blue-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center px-1">
+                  {cartCount > 9 ? "9+" : cartCount}
+                </span>
+              )}
+            </Link>
+            <Link
               to="/my-orders"
               className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 transition-colors"
               title="Đơn hàng của tôi"
@@ -374,13 +396,27 @@ export function Header() {
               Khóa học của tôi
             </Link>
             {isAuthenticated && (
-              <Link
-                to="/my-orders"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors"
-              >
-                Đơn hàng của tôi
-              </Link>
+              <>
+                <Link
+                  to="/cart"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors flex items-center justify-between"
+                >
+                  <span>Giỏ hàng</span>
+                  {cartCount > 0 && (
+                    <span className="bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                      {cartCount}
+                    </span>
+                  )}
+                </Link>
+                <Link
+                  to="/my-orders"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="px-3 py-2 rounded-xl hover:bg-slate-50 hover:text-blue-600 transition-colors"
+                >
+                  Đơn hàng của tôi
+                </Link>
+              </>
             )}
             {(user?.role === 'instructor' || user?.role === 'admin' || (user?.role as string) === 'super_admin') ? (
               <Link

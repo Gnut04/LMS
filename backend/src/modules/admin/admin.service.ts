@@ -230,8 +230,25 @@ export class AdminService {
       Course.countDocuments({ status: 'pending_review' }),
     ]);
 
+    let finalCourses: any[] = courses;
+    const focusId = typeof query?.focusId === 'string' ? query.focusId.trim() : '';
+    if (
+      page === 1 &&
+      focusId &&
+      OBJECT_ID_RE.test(focusId) &&
+      !courses.some((c: any) => c._id.toString() === focusId)
+    ) {
+      const focused = await Course.findById(focusId)
+        .populate('instructorId', 'email profile.firstName profile.lastName profile.avatar')
+        .populate('categoryId', 'name slug')
+        .lean();
+      if (focused) {
+        finalCourses = [focused, ...courses];
+      }
+    }
+
     return {
-      courses,
+      courses: finalCourses,
       pendingCount,
       pagination: {
         total,
@@ -856,9 +873,10 @@ export class AdminService {
     const limit = Math.min(50, Math.max(1, Math.floor(Number(query?.limit)) || 15));
 
     const validStatuses = ['pending', 'approved', 'rejected'];
-    const filter: any = {
-      instructorStatus: validStatuses.includes(status) ? status : 'pending',
-    };
+    const filter: any =
+      status === 'all'
+        ? { instructorStatus: { $in: validStatuses } }
+        : { instructorStatus: validStatuses.includes(status) ? status : 'pending' };
 
     const skip = (page - 1) * limit;
     const total = await User.countDocuments(filter);
@@ -869,8 +887,27 @@ export class AdminService {
       .limit(limit)
       .lean();
 
+    let finalUsers: any[] = users;
+    const focusId = typeof query?.focusId === 'string' ? query.focusId.trim() : '';
+    if (
+      page === 1 &&
+      focusId &&
+      OBJECT_ID_RE.test(focusId) &&
+      !users.some((u: any) => u._id.toString() === focusId)
+    ) {
+      const focused = await User.findOne({
+        _id: focusId,
+        instructorStatus: { $in: validStatuses },
+      })
+        .select('email profile instructorStatus instructorRejectionReason createdAt role status')
+        .lean();
+      if (focused) {
+        finalUsers = [focused, ...users];
+      }
+    }
+
     return {
-      users,
+      users: finalUsers,
       pagination: {
         total,
         page,
@@ -1082,7 +1119,9 @@ export class AdminService {
         orConditions.push({ userId: { $in: matchedUsers.map((u) => u._id) } });
       }
       if (matchedCourses.length > 0) {
-        orConditions.push({ courseId: { $in: matchedCourses.map((c) => c._id) } });
+        const matchedCourseIds = matchedCourses.map((c) => c._id);
+        orConditions.push({ courseId: { $in: matchedCourseIds } });
+        orConditions.push({ 'items.courseId': { $in: matchedCourseIds } });
       }
       filter.$or = orConditions;
     }
@@ -1101,7 +1140,8 @@ export class AdminService {
       ]),
       Order.find(filter)
         .populate('userId', 'email profile.firstName profile.lastName')
-        .populate('courseId', 'title slug price')
+        .populate('courseId', 'title slug price thumbnail')
+        .populate('items.courseId', 'title slug price thumbnail')
         .populate('refundedBy', 'email profile.firstName profile.lastName')
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -1109,11 +1149,30 @@ export class AdminService {
         .lean(),
     ]);
 
+    let finalOrders: any[] = orders;
+    const focusId = typeof query?.focusId === 'string' ? query.focusId.trim() : '';
+    if (
+      page === 1 &&
+      focusId &&
+      OBJECT_ID_RE.test(focusId) &&
+      !orders.some((o: any) => o._id.toString() === focusId)
+    ) {
+      const focused = await Order.findById(focusId)
+        .populate('userId', 'email profile.firstName profile.lastName')
+        .populate('courseId', 'title slug price thumbnail')
+        .populate('items.courseId', 'title slug price thumbnail')
+        .populate('refundedBy', 'email profile.firstName profile.lastName')
+        .lean();
+      if (focused) {
+        finalOrders = [focused, ...orders];
+      }
+    }
+
     const totalOrders = summaryAgg[0]?.totalOrders || 0;
     const totalAmount = summaryAgg[0]?.totalAmount || 0;
 
     return {
-      orders,
+      orders: finalOrders,
       summary: {
         totalOrders,
         totalAmount,
@@ -1167,42 +1226,60 @@ export class AdminService {
       throw Errors.conflict('Chỉ có thể hoàn tiền cho đơn hàng đang ở trạng thái đã hoàn thành');
     }
 
-    // Hủy quyền học (Enrollment)
-    const cancelledEnrollment = await Enrollment.findOneAndUpdate(
-      {
-        userId: order.userId,
-        courseId: order.courseId,
-        status: { $in: ['active', 'completed'] },
-      },
-      { $set: { status: 'cancelled' } },
-      { new: true }
-    );
+    // Hủy quyền học (Enrollment) cho toàn bộ khóa học trong đơn (hỗ trợ cả đơn đa khóa học & đơn cũ)
+    const targetCourseIds =
+      Array.isArray(order.items) && order.items.length > 0
+        ? Array.from(new Set(order.items.map((it) => it.courseId.toString())))
+        : [order.courseId.toString()];
 
-    const course = await Course.findById(order.courseId);
-    if (course && cancelledEnrollment) {
-      course.enrollmentCount = Math.max(0, (course.enrollmentCount || 0) - 1);
-      await course.save();
+    const cancelledCourseIds: string[] = [];
+    const affectedCourses: Array<{ _id: any; title: string; instructorId: any }> = [];
+
+    for (const cid of targetCourseIds) {
+      const cancelledEnrollment = await Enrollment.findOneAndUpdate(
+        {
+          userId: order.userId,
+          courseId: cid,
+          status: { $in: ['active', 'completed'] },
+        },
+        { $set: { status: 'cancelled' } },
+        { new: true }
+      );
+
+      const courseDoc = await Course.findById(cid);
+      if (courseDoc) {
+        affectedCourses.push({
+          _id: courseDoc._id,
+          title: courseDoc.title,
+          instructorId: courseDoc.instructorId,
+        });
+        if (cancelledEnrollment) {
+          cancelledCourseIds.push(cid);
+          courseDoc.enrollmentCount = Math.max(0, (courseDoc.enrollmentCount || 0) - 1);
+          await courseDoc.save();
+        }
+      }
     }
 
-    // Kiểm tra cảnh báo vượt số dư ví Giảng viên sau hoàn tiền
+    // Kiểm tra cảnh báo vượt số dư ví cho TẤT CẢ Giảng viên bị ảnh hưởng sau hoàn tiền
     let walletOverdrawnWarning = false;
-    if (course) {
-      const instructorCourses = await Course.find({ instructorId: course.instructorId })
-        .select('_id')
-        .lean();
-      const courseIds = instructorCourses.map((c) => c._id);
+    const uniqueInstructorIds = Array.from(
+      new Set(affectedCourses.map((c) => c.instructorId.toString()))
+    );
+
+    for (const instId of uniqueInstructorIds) {
+      const instructorCourses = await Course.find({ instructorId: instId }).select('_id').lean();
+      const instCourseIds = instructorCourses.map((c) => c._id);
 
       const [activeEnrollments, completedPayouts, wallet] = await Promise.all([
         Enrollment.find({
-          courseId: { $in: courseIds },
+          courseId: { $in: instCourseIds },
           status: { $in: ['active', 'completed'] },
         })
           .select('price')
           .lean(),
-        Payout.find({ instructorId: course.instructorId, status: 'completed' })
-          .select('amount')
-          .lean(),
-        InstructorWallet.findOne({ instructorId: course.instructorId }).lean(),
+        Payout.find({ instructorId: instId, status: 'completed' }).select('amount').lean(),
+        InstructorWallet.findOne({ instructorId: instId }).lean(),
       ]);
 
       const remainingGross = activeEnrollments.reduce((sum, e) => sum + (e.price || 0), 0);
@@ -1215,25 +1292,34 @@ export class AdminService {
       }
     }
 
-    // Thông báo cho Học viên & Giảng viên
-    const courseTitle = course?.title || 'khóa học';
+    // Thông báo cho Học viên & từng Giảng viên bị ảnh hưởng
+    const courseSummaryLabel =
+      affectedCourses.length > 1
+        ? `${affectedCourses.length} khóa học (${affectedCourses.map((c) => c.title).join(', ')})`
+        : affectedCourses[0]?.title || 'khóa học';
+
     await Promise.all([
       NotificationService.createNotification({
         userId: order.userId.toString(),
         title: 'Đơn hàng đã được hoàn tiền',
-        message: `Đơn hàng ${order.orderCode || order._id.toString()} cho "${courseTitle}" đã được hoàn tiền. Lý do: "${trimmedReason}".`,
+        message: `Đơn hàng ${order.orderCode || order._id.toString()} cho "${courseSummaryLabel}" đã được hoàn tiền. Lý do: "${trimmedReason}".`,
         type: 'system',
-        link: '/my-courses',
+        link: `/my-orders?orderId=${order._id.toString()}`,
       }),
-      course
-        ? NotificationService.createNotification({
-            userId: course.instructorId.toString(),
-            title: 'Thông báo hoàn tiền đơn hàng',
-            message: `Một đơn hàng (${order.orderCode || order._id.toString()}) của khóa học "${courseTitle}" đã được Ban Quản trị hoàn tiền. Lý do: "${trimmedReason}".`,
-            type: 'system',
-            link: '/instructor/revenue',
-          })
-        : Promise.resolve(),
+      ...uniqueInstructorIds.map((instId) => {
+        const instCourses = affectedCourses.filter((c) => c.instructorId.toString() === instId);
+        const instCourseTitles = instCourses.map((c) => c.title).join(', ');
+        const firstCourseId = instCourses[0]?._id?.toString();
+        return NotificationService.createNotification({
+          userId: instId,
+          title: 'Thông báo hoàn tiền đơn hàng',
+          message: `Một đơn hàng (${order.orderCode || order._id.toString()}) của khóa học "${instCourseTitles}" đã được Ban Quản trị hoàn tiền. Lý do: "${trimmedReason}".`,
+          type: 'system',
+          link: firstCourseId
+            ? `/instructor/revenue?tab=courses&courseId=${firstCourseId}`
+            : '/instructor/revenue?tab=courses',
+        });
+      }),
     ]);
 
     await AuditLogService.record({
@@ -1245,7 +1331,8 @@ export class AdminService {
         status: { before: 'completed', after: 'refunded' },
         refundReason: { before: null, after: trimmedReason },
         amount: { before: order.amount, after: order.amount },
-        enrollmentCancelled: { before: false, after: Boolean(cancelledEnrollment) },
+        cancelledCourseIds: { before: [], after: cancelledCourseIds },
+        enrollmentCancelled: { before: false, after: cancelledCourseIds.length > 0 },
         walletOverdrawnWarning: { before: false, after: walletOverdrawnWarning },
       },
       ip: auditMeta?.ip,

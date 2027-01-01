@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { Enrollment } from './enrollment.model';
 import { Progress } from '../progress/progress.model';
 import { Course } from '../courses/course.model';
+import { Section } from '../sections/section.model';
 import { Lesson } from '../lessons/lesson.model';
 import { Errors } from '../../common/errors/AppError';
 
@@ -115,8 +116,9 @@ export class EnrollmentService {
       enrollment = await Enrollment.findOne({ userId, courseId });
     }
 
-    const [courseLessons, progressRecords] = await Promise.all([
-      Lesson.find({ courseId }).select('_id type').lean(),
+    const [courseLessons, courseSections, progressRecords] = await Promise.all([
+      Lesson.find({ courseId }).select('_id type sectionId').lean(),
+      Section.find({ courseId }).select('_id').lean(),
       Progress.find({ userId, courseId }),
     ]);
 
@@ -137,6 +139,43 @@ export class EnrollmentService {
     ).length;
     const canTakeQuiz = nonQuizTotalLessons === 0 || nonQuizCompletedCount >= nonQuizTotalLessons;
 
+    // Tính trạng thái mở khóa bài kiểm tra Quiz độc lập theo từng chương (sectionId)
+    const sectionQuizUnlockStatus: Record<
+      string,
+      { totalContentLessons: number; completedContentLessons: number; canTakeQuiz: boolean }
+    > = {};
+
+    for (const sec of courseSections) {
+      sectionQuizUnlockStatus[sec._id.toString()] = {
+        totalContentLessons: 0,
+        completedContentLessons: 0,
+        canTakeQuiz: true,
+      };
+    }
+
+    for (const les of nonQuizLessons) {
+      const secId = les.sectionId?.toString();
+      if (!secId) continue;
+      if (!sectionQuizUnlockStatus[secId]) {
+        sectionQuizUnlockStatus[secId] = {
+          totalContentLessons: 0,
+          completedContentLessons: 0,
+          canTakeQuiz: true,
+        };
+      }
+      sectionQuizUnlockStatus[secId].totalContentLessons += 1;
+      if (completedSet.has(les._id.toString())) {
+        sectionQuizUnlockStatus[secId].completedContentLessons += 1;
+      }
+    }
+
+    for (const secId of Object.keys(sectionQuizUnlockStatus)) {
+      const entry = sectionQuizUnlockStatus[secId];
+      entry.canTakeQuiz =
+        entry.totalContentLessons === 0 ||
+        entry.completedContentLessons >= entry.totalContentLessons;
+    }
+
     const totalLessons = courseLessons.length || course.totalLessons || 0;
     const completedCount = completedLessonIds.length;
     const percentage =
@@ -151,6 +190,7 @@ export class EnrollmentService {
       nonQuizTotalLessons,
       nonQuizCompletedCount,
       canTakeQuiz,
+      sectionQuizUnlockStatus,
       progressRecords,
       lastAccessedAt: enrollment?.lastAccessedAt || new Date(),
     };

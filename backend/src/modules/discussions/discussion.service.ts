@@ -107,7 +107,7 @@ export class DiscussionService {
     }
 
     // Suy diễn courseId trực tiếp từ bài học trong DB (tuyệt đối bỏ qua req.body.courseId)
-    const lesson = await Lesson.findById(lessonId).select('_id courseId isPreview').lean();
+    const lesson = await Lesson.findById(lessonId).select('_id title courseId isPreview').lean();
     if (!lesson) {
       throw Errors.notFound('Bài học');
     }
@@ -160,15 +160,16 @@ export class DiscussionService {
       parentId: parentId || null,
     });
 
-    // 3. Kích hoạt thông báo tương ứng
+    // 3. Kích hoạt thông báo tương ứng kèm Deep-Link tới đúng bài giảng & bình luận
+    const lessonTitleLabel = lesson.title ? ` (bài "${lesson.title}")` : '';
     if (parentDiscussion) {
       if (parentDiscussion.userId.toString() !== userId) {
         await NotificationService.createNotification({
           userId: parentDiscussion.userId.toString(),
           title: 'Có phản hồi mới về câu hỏi của bạn!',
-          message: `Một câu hỏi của bạn trong khóa học "${course.title}" vừa nhận được câu trả lời mới.`,
+          message: `Một câu hỏi của bạn trong khóa học "${course.title}"${lessonTitleLabel} vừa nhận được câu trả lời mới.`,
           type: 'qa_reply',
-          link: `/courses/${course.slug}/learn`,
+          link: `/courses/${course.slug}/learn?lessonId=${lessonId}&tab=qa&discussionId=${parentDiscussion._id.toString()}&replyId=${discussion._id.toString()}`,
         });
       }
     } else {
@@ -177,9 +178,9 @@ export class DiscussionService {
         await NotificationService.createNotification({
           userId: course.instructorId.toString(),
           title: 'Học viên đặt câu hỏi thảo luận mới',
-          message: `Học viên vừa gửi một thắc mắc mới trong khóa học "${course.title}".`,
+          message: `Học viên vừa gửi một thắc mắc mới trong khóa học "${course.title}"${lessonTitleLabel}.`,
           type: 'qa_question',
-          link: `/courses/${course.slug}/learn`,
+          link: `/courses/${course.slug}/learn?lessonId=${lessonId}&tab=qa&discussionId=${discussion._id.toString()}`,
         });
       }
     }

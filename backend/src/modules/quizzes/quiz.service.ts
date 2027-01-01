@@ -6,6 +6,7 @@ import { Types } from 'mongoose';
 import { Quiz, IQuiz, IQuizQuestion } from './quiz.model';
 import { QuizAttempt } from './quizAttempt.model';
 import { Lesson } from '../lessons/lesson.model';
+import { Section } from '../sections/section.model';
 import { Course } from '../courses/course.model';
 import { User } from '../users/user.model';
 import { EnrollmentService } from '../enrollments/enrollment.service';
@@ -21,11 +22,16 @@ import {
 export class QuizService {
   /**
    * Kiểm tra học viên đã đánh dấu hoàn thành TẤT CẢ bài học nội dung (type !== 'quiz')
-   * trong khóa học trước khi mở đề hoặc nộp bài kiểm tra hay chưa.
+   * trong chương chứa bài Quiz trước khi mở đề, nộp bài hoặc xem chi tiết lượt làm.
    */
-  static async verifyQuizPrerequisites(userId: string, courseId: string): Promise<void> {
+  static async verifyQuizPrerequisites(
+    userId: string,
+    courseId: string,
+    sectionId: string
+  ): Promise<void> {
     const requiredLessons = await Lesson.find({
       courseId,
+      sectionId,
       type: { $ne: 'quiz' },
     })
       .select('_id')
@@ -44,8 +50,9 @@ export class QuizService {
     });
 
     if (completedCount < requiredLessonIds.length) {
+      const remaining = requiredLessonIds.length - completedCount;
       throw new AppError(
-        `Bạn cần đánh dấu hoàn thành tất cả bài học (${completedCount}/${requiredLessonIds.length} bài) trong khóa học trước khi làm bài kiểm tra.`,
+        `Bạn cần đánh dấu hoàn thành tất cả bài học trong chương này (còn ${remaining} bài) trước khi làm bài kiểm tra của chương.`,
         403,
         'QUIZ_PREREQUISITES_NOT_MET'
       );
@@ -83,8 +90,12 @@ export class QuizService {
         if (!enrollment && !lesson.isPreview) {
           throw Errors.forbidden('Bạn cần đăng ký khóa học để truy cập bài kiểm tra này');
         }
-        // Bắt buộc hoàn thành tất cả bài học nội dung trước khi mở đề Quiz (áp dụng cả khi isPreview=true)
-        await QuizService.verifyQuizPrerequisites(requester.userId, course._id.toString());
+        // Bắt buộc hoàn thành tất cả bài học nội dung trong chương này trước khi mở đề Quiz (áp dụng cả khi isPreview=true)
+        await QuizService.verifyQuizPrerequisites(
+          requester.userId,
+          course._id.toString(),
+          lesson.sectionId.toString()
+        );
         // Học viên hoặc giảng viên khác tuyệt đối không được xem đáp án
         effectiveHideAnswers = true;
       } else {
@@ -265,6 +276,7 @@ export class QuizService {
     attemptNumber: number;
     scorePercentage: number;
     passed: boolean;
+    courseCompleted: boolean;
     correctCount: number;
     totalQuestions: number;
     passingScore: number;
@@ -320,8 +332,16 @@ export class QuizService {
       );
     }
 
-    // Bảo vệ lớp 2: Bắt buộc hoàn thành tất cả bài học nội dung (type !== 'quiz') trước khi chấm điểm
-    await QuizService.verifyQuizPrerequisites(userId, course._id.toString());
+    // Bảo vệ lớp 2: Bắt buộc hoàn thành tất cả bài học nội dung (type !== 'quiz') trong chương chứa Quiz trước khi chấm điểm
+    const quizLesson = await Lesson.findById(quiz.lessonId).select('sectionId title').lean();
+    if (!quizLesson) {
+      throw Errors.notFound('Bài học');
+    }
+    await QuizService.verifyQuizPrerequisites(
+      userId,
+      course._id.toString(),
+      quizLesson.sectionId.toString()
+    );
 
     let correctCount = 0;
     const totalQuestions = quiz.questions.length;
@@ -390,6 +410,8 @@ export class QuizService {
         })
       );
 
+    let courseCompleted = false;
+
     if (passed) {
       // Đánh dấu bài Quiz đã hoàn thành (idempotent kể cả khi làm lại đạt điểm lần 2) và tính lại tiến độ khóa học
       await EnrollmentService.markLessonAsDone(userId, quiz.courseId.toString(), lessonId, user.role, {
@@ -397,27 +419,62 @@ export class QuizService {
         forceCompleted: true,
       });
 
-      const course = await Course.findById(quiz.courseId);
-      const courseLink = course?.slug ? `/courses/${course.slug}` : '/my-courses';
+      const [updatedEnrollment, refreshedCourse, quizSection] = await Promise.all([
+        Enrollment.findOne({ userId, courseId: quiz.courseId }).select('status').lean(),
+        Course.findById(quiz.courseId).select('title slug instructorId').lean(),
+        Section.findById(quizLesson.sectionId).select('title').lean(),
+      ]);
 
-      // 1. Thông báo cho Học viên hoàn thành khóa học
-      await NotificationService.createNotification({
-        userId,
-        title: 'Chúc mừng hoàn thành khóa học!',
-        message: `Bạn đã đạt ${scorePercentage}% bài kiểm tra cuối khóa và hoàn thành xuất sắc khóa học "${course?.title || 'LMS Course'}".`,
-        type: 'system',
-        link: courseLink,
-      });
+      courseCompleted = updatedEnrollment?.status === 'completed';
+      const courseLearnLink = refreshedCourse?.slug
+        ? `/courses/${refreshedCourse.slug}/learn`
+        : '/my-courses';
+      const quizLessonLink = refreshedCourse?.slug
+        ? `/courses/${refreshedCourse.slug}/learn?lessonId=${lessonId}`
+        : '/my-courses';
+      const instructorAnalyticsLink = `/instructor/revenue?tab=analytics&courseId=${quiz.courseId.toString()}`;
+      const sectionTitle = quizSection?.title || 'chương học';
 
-      // 2. Thông báo cho Giảng viên có học viên hoàn thành
-      if (course?.instructorId) {
+      if (courseCompleted) {
+        // 1. Thông báo cho Học viên hoàn thành toàn bộ khóa học
         await NotificationService.createNotification({
-          userId: course.instructorId.toString(),
-          title: 'Học viên đã hoàn thành khóa học!',
-          message: `Một học viên vừa hoàn thành xuất sắc bài kiểm tra cuối khóa (${scorePercentage}%) khóa học "${course.title}".`,
-          type: 'student_passed_quiz',
-          link: '/instructor/courses',
+          userId,
+          title: 'Chúc mừng hoàn thành khóa học!',
+          message: `Bạn đã đạt ${scorePercentage}% bài kiểm tra và hoàn thành xuất sắc toàn bộ khóa học "${refreshedCourse?.title || 'LMS Course'}".`,
+          type: 'system',
+          link: courseLearnLink,
         });
+
+        // 2. Thông báo cho Giảng viên có học viên hoàn thành khóa học
+        if (refreshedCourse?.instructorId) {
+          await NotificationService.createNotification({
+            userId: refreshedCourse.instructorId.toString(),
+            title: 'Học viên đã hoàn thành khóa học!',
+            message: `Một học viên vừa hoàn thành xuất sắc bài kiểm tra (${scorePercentage}%) và hoàn tất khóa học "${refreshedCourse.title}".`,
+            type: 'student_passed_quiz',
+            link: instructorAnalyticsLink,
+          });
+        }
+      } else {
+        // 1. Thông báo cho Học viên vượt qua bài kiểm tra chương
+        await NotificationService.createNotification({
+          userId,
+          title: `Chúc mừng vượt qua bài kiểm tra chương ${sectionTitle}!`,
+          message: `Bạn đã đạt ${scorePercentage}% bài kiểm tra "${quizLesson.title || quiz.title}" thuộc chương "${sectionTitle}" trong khóa học "${refreshedCourse?.title || 'LMS Course'}".`,
+          type: 'student_passed_quiz',
+          link: quizLessonLink,
+        });
+
+        // 2. Thông báo cho Giảng viên có học viên vượt qua bài kiểm tra chương
+        if (refreshedCourse?.instructorId) {
+          await NotificationService.createNotification({
+            userId: refreshedCourse.instructorId.toString(),
+            title: `Học viên vượt qua bài kiểm tra chương ${sectionTitle}`,
+            message: `Một học viên vừa đạt ${scorePercentage}% bài kiểm tra chương "${sectionTitle}" trong khóa học "${refreshedCourse.title}".`,
+            type: 'student_passed_quiz',
+            link: instructorAnalyticsLink,
+          });
+        }
       }
     }
 
@@ -438,6 +495,7 @@ export class QuizService {
       attemptNumber,
       scorePercentage,
       passed,
+      courseCompleted,
       correctCount,
       totalQuestions,
       passingScore: quiz.passingScore || 90,
@@ -538,8 +596,16 @@ export class QuizService {
       throw Errors.forbidden('Bạn cần đăng ký khóa học để xem chi tiết lượt làm bài kiểm tra.');
     }
 
-    // Chặn trường hợp bỏ tích bài học nội dung sau đó vẫn mở lại đáp án
-    await QuizService.verifyQuizPrerequisites(userId, quiz.courseId.toString());
+    // Chặn trường hợp bỏ tích bài học nội dung trong chương này sau đó vẫn mở lại đáp án Quiz của chương đó
+    const targetLesson = await Lesson.findById(lessonObjectId).select('sectionId').lean();
+    if (!targetLesson) {
+      throw Errors.notFound('Bài học');
+    }
+    await QuizService.verifyQuizPrerequisites(
+      userId,
+      quiz.courseId.toString(),
+      targetLesson.sectionId.toString()
+    );
 
     const canRevealAnswers = Boolean(
       attempt.passed ||

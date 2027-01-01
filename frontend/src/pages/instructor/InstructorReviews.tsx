@@ -7,17 +7,21 @@
  */
 
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
 import { InstructorSubNav } from '@/components/InstructorSubNav';
 import { reviewService, type ReviewItem } from '@/services/review.service';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Star, MessageSquareReply, CheckCircle2, Clock, Send } from 'lucide-react';
 
 export function InstructorReviews() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const targetReviewId = searchParams.get('reviewId');
   const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
   const [selectedRating, setSelectedRating] = useState<string>('all');
   const [repliedFilter, setRepliedFilter] = useState<'all' | 'false' | 'true'>('all');
@@ -26,7 +30,7 @@ export function InstructorReviews() {
   const [replyContent, setReplyContent] = useState<string>('');
 
   const { data: resData, isLoading } = useQuery({
-    queryKey: ['instructor-reviews-center', selectedCourseId, selectedRating, repliedFilter, page],
+    queryKey: ['instructor-reviews-center', selectedCourseId, selectedRating, repliedFilter, page, targetReviewId],
     queryFn: () =>
       reviewService.getInstructorReviews({
         courseId: selectedCourseId,
@@ -34,10 +38,17 @@ export function InstructorReviews() {
         replied: repliedFilter,
         page,
         limit: 15,
+        focusId: page === 1 && targetReviewId ? targetReviewId : undefined,
       }),
     refetchInterval: 30000,
     refetchIntervalInBackground: false,
   });
+
+  const { highlightedId } = useHighlightTarget(
+    targetReviewId,
+    !isLoading && Boolean(resData),
+    { notFoundMessage: 'Đánh giá này có thể đã bị xóa hoặc không còn tồn tại.' }
+  );
 
   const payload = resData?.data;
   const reviews: ReviewItem[] = payload?.reviews || [];
@@ -166,7 +177,10 @@ export function InstructorReviews() {
               return (
                 <div
                   key={rev._id}
-                  className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5"
+                  data-highlight-id={rev._id}
+                  className={`bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3.5 transition-all ${
+                    highlightedId === rev._id ? 'notification-highlight-target' : ''
+                  }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                     <div className="space-y-1">

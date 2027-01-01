@@ -63,9 +63,12 @@ export interface CourseReviewsResponse {
 }
 
 export const reviewService = {
-  getCourseReviews: async (courseId: string, page = 1) => {
+  getCourseReviews: async (courseId: string, page = 1, focusId?: string) => {
+    const search = new URLSearchParams();
+    search.set('page', String(page));
+    if (focusId) search.set('focusId', focusId);
     return apiClient.get<any, { success: boolean; data: CourseReviewsResponse }>(
-      `/courses/${courseId}/reviews?page=${page}`
+      `/courses/${courseId}/reviews?${search.toString()}`
     );
   },
 
@@ -88,6 +91,7 @@ export const reviewService = {
     replied?: 'true' | 'false' | 'all';
     page?: number;
     limit?: number;
+    focusId?: string;
   }) => {
     const search = new URLSearchParams();
     if (params?.courseId && params.courseId !== 'all') search.set('courseId', params.courseId);
@@ -95,6 +99,7 @@ export const reviewService = {
     if (params?.replied && params.replied !== 'all') search.set('replied', params.replied);
     if (params?.page) search.set('page', String(params.page));
     if (params?.limit) search.set('limit', String(params.limit));
+    if (params?.focusId) search.set('focusId', params.focusId);
     const qs = search.toString();
     return apiClient.get<any, { success: boolean; data: InstructorReviewsResponse }>(
       `/courses/instructor/reviews${qs ? `?${qs}` : ''}`

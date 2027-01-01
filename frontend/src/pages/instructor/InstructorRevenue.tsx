@@ -6,13 +6,14 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { InstructorSubNav } from '@/components/InstructorSubNav';
 import { instructorService } from '@/services/instructor.service';
 import { payoutService, type BankInfo, type PayoutItem } from '@/services/payout.service';
 import { formatCourseDuration } from '@/utils/duration';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,9 +73,34 @@ function getCourseStatusBadge(status: string) {
   }
 }
 
+type RevenueTab = 'payouts' | 'courses' | 'analytics' | 'transactions';
+
 export function InstructorRevenue() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'payouts' | 'courses' | 'analytics' | 'transactions'>('payouts');
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const queryTab = searchParams.get('tab');
+  const targetPayoutId = searchParams.get('payoutId');
+  const targetEnrollmentId = searchParams.get('enrollmentId');
+  const targetCourseId = searchParams.get('courseId');
+
+  const urlTab: RevenueTab =
+    queryTab === 'payouts' ||
+    queryTab === 'courses' ||
+    queryTab === 'analytics' ||
+    queryTab === 'transactions'
+      ? queryTab
+      : targetEnrollmentId
+      ? 'transactions'
+      : targetCourseId
+      ? 'courses'
+      : 'payouts';
+
+  const [tabOverride, setTabOverride] = useState<{ key: string; tab: RevenueTab } | null>(null);
+  const activeTab: RevenueTab =
+    tabOverride && tabOverride.key === location.key ? tabOverride.tab : urlTab;
+  const setActiveTab = (tab: RevenueTab) => setTabOverride({ key: location.key, tab });
+
   const [txPage, setTxPage] = useState(1);
   const [txCourseFilter, setTxCourseFilter] = useState('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -112,15 +138,34 @@ export function InstructorRevenue() {
 
   // Lấy dữ liệu Sao kê đơn hàng trả phí (phân trang)
   const { data: txData, isLoading: isLoadingTx } = useQuery({
-    queryKey: ['instructor-transactions', txPage, txCourseFilter],
+    queryKey: ['instructor-transactions', txPage, txCourseFilter, targetEnrollmentId],
     queryFn: () =>
       payoutService.getInstructorTransactions({
         page: txPage,
         limit: 20,
         courseId: txCourseFilter,
+        focusId: txPage === 1 && targetEnrollmentId ? targetEnrollmentId : undefined,
       }),
     enabled: activeTab === 'transactions',
   });
+
+  const highlightTargetId =
+    activeTab === 'transactions'
+      ? targetEnrollmentId
+      : activeTab === 'payouts'
+      ? targetPayoutId
+      : activeTab === 'courses' || activeTab === 'analytics'
+      ? targetCourseId
+      : null;
+
+  const isHighlightReady =
+    activeTab === 'transactions'
+      ? !isLoadingTx && Boolean(txData)
+      : activeTab === 'analytics'
+      ? !isLoadingLearning && Boolean(learningAnalytics)
+      : !isLoading && Boolean(analytics);
+
+  const { highlightedId } = useHighlightTarget(highlightTargetId, isHighlightReady);
 
   // Mutation gửi yêu cầu rút tiền
   const requestPayoutMutation = useMutation({
@@ -437,7 +482,13 @@ export function InstructorRevenue() {
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {analytics.payoutsHistory.map((payout) => (
-                            <tr key={payout._id} className="hover:bg-slate-50/70 transition-colors">
+                            <tr
+                              key={payout._id}
+                              data-highlight-id={payout._id}
+                              className={`hover:bg-slate-50/70 transition-colors ${
+                                highlightedId === payout._id ? 'notification-highlight-target' : ''
+                              }`}
+                            >
                               <td className="py-3.5 px-4 text-slate-500 font-mono text-xs">
                                 {new Date(payout.createdAt).toLocaleString('vi-VN', {
                                   hour: '2-digit',
@@ -527,7 +578,13 @@ export function InstructorRevenue() {
                           {analytics.coursesBreakdown.map((item) => {
                             const badge = getCourseStatusBadge(item.status);
                             return (
-                              <tr key={item.courseId} className="hover:bg-slate-50/70 transition-colors">
+                              <tr
+                                key={item.courseId}
+                                data-highlight-id={item.courseId}
+                                className={`hover:bg-slate-50/70 transition-colors ${
+                                  highlightedId === item.courseId ? 'notification-highlight-target' : ''
+                                }`}
+                              >
                                 <td className="py-3.5 px-4">
                                   <div className="font-bold text-slate-900">{item.title}</div>
                                   <span className={`inline-block mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-semibold ${badge.cls}`}>
@@ -621,7 +678,13 @@ export function InstructorRevenue() {
                               </thead>
                               <tbody className="divide-y divide-slate-100">
                                 {learningAnalytics.courses.map((item) => (
-                                  <tr key={item.courseId} className="hover:bg-slate-50/70">
+                                  <tr
+                                    key={item.courseId}
+                                    data-highlight-id={item.courseId}
+                                    className={`hover:bg-slate-50/70 transition-colors ${
+                                      highlightedId === item.courseId ? 'notification-highlight-target' : ''
+                                    }`}
+                                  >
                                     <td className="py-3.5 px-4">
                                       <div className="font-bold text-slate-900">{item.title}</div>
                                       <span className="text-[11px] text-slate-400">
@@ -717,7 +780,13 @@ export function InstructorRevenue() {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {txData.transactions.map((tx) => (
-                              <tr key={tx._id} className="hover:bg-slate-50/70">
+                              <tr
+                                key={tx._id}
+                                data-highlight-id={tx._id}
+                                className={`hover:bg-slate-50/70 transition-colors ${
+                                  highlightedId === tx._id ? 'notification-highlight-target' : ''
+                                }`}
+                              >
                                 <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
                                   {new Date(tx.enrolledAt).toLocaleString('vi-VN')}
                                 </td>

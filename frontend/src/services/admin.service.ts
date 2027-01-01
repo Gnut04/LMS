@@ -188,6 +188,23 @@ export interface AdminOrderItem {
   orderCode?: string;
   transactionId?: string;
   amount: number;
+  subtotal?: number;
+  discountAmount?: number;
+  items?: Array<{
+    courseId?:
+      | string
+      | {
+          _id: string;
+          title: string;
+          slug: string;
+          price?: number;
+          thumbnail?: string;
+        };
+    originalPrice: number;
+    discountAmount: number;
+    finalAmount: number;
+    couponCode?: string | null;
+  }>;
   status: 'pending' | 'completed' | 'cancelled' | 'failed' | 'refunded';
   paymentMethod: string;
   refundReason?: string | null;
@@ -231,7 +248,14 @@ export const adminService = {
   },
 
   // Courses moderation APIs
-  getCourses: async (params?: { q?: string; status?: string; categoryId?: string; page?: number; limit?: number }) => {
+  getCourses: async (params?: {
+    q?: string;
+    status?: string;
+    categoryId?: string;
+    page?: number;
+    limit?: number;
+    focusId?: string;
+  }) => {
     return apiClient.get<any, { success: boolean; data: AdminCoursesResponse }>('/admin/courses', { params });
   },
 
@@ -310,6 +334,7 @@ export const adminService = {
     to?: string;
     page?: number;
     limit?: number;
+    focusId?: string;
   }) => {
     return apiClient.get<any, { success: boolean; data: AdminOrdersResponse }>('/admin/orders', {
       params,
@@ -332,7 +357,12 @@ export const adminService = {
   },
 
   // Instructor Approval APIs
-  getInstructorRequests: async (params?: { status?: 'pending' | 'approved' | 'rejected'; page?: number; limit?: number }) => {
+  getInstructorRequests: async (params?: {
+    status?: 'all' | 'pending' | 'approved' | 'rejected';
+    page?: number;
+    limit?: number;
+    focusId?: string;
+  }) => {
     return apiClient.get<any, { success: boolean; data: { users: InstructorRequestItem[]; pagination: any } }>('/admin/instructor-requests', { params });
   },
 

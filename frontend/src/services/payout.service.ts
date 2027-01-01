@@ -117,11 +117,17 @@ export const payoutService = {
   /**
    * Giảng viên: Xem sao kê giao dịch trả phí (phân trang, lọc theo khóa học)
    */
-  getInstructorTransactions: async (params?: { page?: number; limit?: number; courseId?: string }) => {
+  getInstructorTransactions: async (params?: {
+    page?: number;
+    limit?: number;
+    courseId?: string;
+    focusId?: string;
+  }) => {
     const search = new URLSearchParams();
     if (params?.page) search.set('page', String(params.page));
     if (params?.limit) search.set('limit', String(params.limit));
     if (params?.courseId && params.courseId !== 'all') search.set('courseId', params.courseId);
+    if (params?.focusId) search.set('focusId', params.focusId);
     const qs = search.toString();
     const res = await apiClient.get<any, { success: boolean; data: InstructorTransactionsResponse }>(
       `/payouts/instructor/transactions${qs ? `?${qs}` : ''}`

@@ -327,6 +327,29 @@ export class SectionService {
       if (matchedLessonsCount !== uniqueLessonIds.length) {
         throw Errors.forbidden('Phát hiện bài học không thuộc khóa học này');
       }
+
+      // Kiểm tra ràng buộc tối đa 1 bài Quiz / chương sau khi reorder
+      const allQuizLessons = await Lesson.find({ courseId, type: 'quiz' })
+        .select('_id sectionId')
+        .lean();
+      if (allQuizLessons.length > 0) {
+        const targetSectionByLessonId = new Map<string, string>();
+        for (const les of lessonsInput) {
+          targetSectionByLessonId.set(String(les.id), String(les.sectionId));
+        }
+
+        const quizCountByTargetSection = new Map<string, number>();
+        for (const qLes of allQuizLessons) {
+          const lessonIdStr = qLes._id.toString();
+          const finalSectionId =
+            targetSectionByLessonId.get(lessonIdStr) || qLes.sectionId.toString();
+          const nextCount = (quizCountByTargetSection.get(finalSectionId) || 0) + 1;
+          if (nextCount > 1) {
+            throw Errors.conflict('Mỗi chương học chỉ được phép có tối đa 01 bài kiểm tra (Quiz).');
+          }
+          quizCountByTargetSection.set(finalSectionId, nextCount);
+        }
+      }
     }
 
     if (sectionsInput.length > 0) {

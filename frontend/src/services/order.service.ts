@@ -1,9 +1,38 @@
 import apiClient from './api';
 
+export interface OrderItemDetail {
+  courseId:
+    | string
+    | {
+        _id: string;
+        title: string;
+        slug: string;
+        thumbnail?: string;
+        price?: number;
+        isFree?: boolean;
+      };
+  course?: {
+    _id: string;
+    title: string;
+    slug: string;
+    thumbnail?: string;
+  } | null;
+  originalPrice: number;
+  discountAmount: number;
+  finalAmount: number;
+  couponCode?: string | null;
+  platformFee?: number;
+  instructorEarned?: number;
+}
+
 export interface PaymentResponse {
   success: boolean;
   orderId: string;
   amount: number;
+  subtotal?: number;
+  discountAmount?: number;
+  items?: OrderItemDetail[];
+  isEnrolled?: boolean;
   payUrl?: string;
   qrCodeUrl?: string;
   deeplink?: string;
@@ -30,8 +59,11 @@ export interface VietqrPaymentInfoResponse {
     order: {
       _id: string;
       amount: number;
+      subtotal?: number;
+      discountAmount?: number;
       status: string;
       paymentMethod: string;
+      items?: OrderItemDetail[];
     };
     course: {
       _id: string;
@@ -39,6 +71,7 @@ export interface VietqrPaymentInfoResponse {
       slug: string;
       thumbnail?: string;
     };
+    items?: OrderItemDetail[];
     bankDetails: BankDetails;
   };
 }
@@ -49,6 +82,7 @@ export interface ConfirmVietqrResponse {
   waitingApproval?: boolean;
   message: string;
   order?: any;
+  items?: OrderItemDetail[];
   course?: {
     _id: string;
     title: string;
@@ -61,6 +95,9 @@ export interface StudentOrderItem {
   orderCode?: string;
   transactionId?: string;
   amount: number;
+  subtotal?: number;
+  discountAmount?: number;
+  items?: OrderItemDetail[];
   status: 'pending' | 'completed' | 'cancelled' | 'failed' | 'refunded';
   paymentMethod: string;
   refundReason?: string | null;
@@ -83,9 +120,12 @@ export interface VerifyReturnResponse {
   order?: {
     _id: string;
     amount: number;
+    subtotal?: number;
+    discountAmount?: number;
     status: string;
     paymentMethod: string;
     transactionId?: string;
+    items?: OrderItemDetail[];
   };
   course?: {
     _id: string;
@@ -93,15 +133,37 @@ export interface VerifyReturnResponse {
     slug: string;
     thumbnail?: string;
   };
+  items?: OrderItemDetail[];
 }
 
 export const orderService = {
   /**
-   * Tạo giao dịch thanh toán thống nhất (Strategy Pattern: 'vietqr' | 'momo' | 'vnpay' | 'free')
+   * Tạo giao dịch thanh toán đơn lẻ (có hỗ trợ couponCode)
    */
-  createPayment: async (courseId: string, paymentMethod: string = 'vietqr', redirectUrl?: string) => {
+  createPayment: async (
+    courseId: string,
+    paymentMethod: string = 'vietqr',
+    redirectUrl?: string,
+    couponCode?: string
+  ) => {
     return apiClient.post<any, { success: boolean; data: PaymentResponse }>('/orders/create-payment', {
       courseId,
+      paymentMethod,
+      redirectUrl,
+      ...(couponCode ? { couponCode } : {}),
+    });
+  },
+
+  /**
+   * Tạo giao dịch thanh toán gộp cho Giỏ hàng đa khóa học
+   */
+  createCartPayment: async (
+    items: Array<{ courseId: string; couponCode?: string }>,
+    paymentMethod: string = 'vietqr',
+    redirectUrl?: string
+  ) => {
+    return apiClient.post<any, { success: boolean; data: PaymentResponse }>('/orders/create-payment', {
+      items,
       paymentMethod,
       redirectUrl,
     });
@@ -127,9 +189,19 @@ export const orderService = {
    * Kiểm tra trạng thái đơn hàng thời gian thực (Polling)
    */
   checkOrderStatus: async (orderId: string) => {
-    return apiClient.get<any, { success: boolean; data: { orderId: string; status: string; isEnrolled: boolean; course: any } }>(
-      `/orders/status/${orderId}`
-    );
+    return apiClient.get<
+      any,
+      {
+        success: boolean;
+        data: {
+          orderId: string;
+          status: string;
+          isEnrolled: boolean;
+          course: any;
+          items?: OrderItemDetail[];
+        };
+      }
+    >(`/orders/status/${orderId}`);
   },
 
   /**

@@ -52,6 +52,8 @@ export class ReviewService {
       throw Errors.forbidden('Bạn cần đăng ký khóa học để có thể gửi đánh giá');
     }
 
+    const existingReview = await Review.findOne({ userId, courseId }).select('_id').lean();
+
     // 2. Lưu hoặc cập nhật review
     const review = await Review.findOneAndUpdate(
       { userId, courseId },
@@ -70,6 +72,17 @@ export class ReviewService {
       ratingCount: totalReviews,
     });
 
+    // 4. Thông báo cho Giảng viên khi có đánh giá mới (tránh spam khi học viên chỉ chỉnh sửa đánh giá cũ)
+    if (!existingReview && course.instructorId.toString() !== userId) {
+      await NotificationService.createNotification({
+        userId: course.instructorId.toString(),
+        title: 'Đánh giá mới cho khóa học của bạn',
+        message: `Học viên vừa gửi đánh giá ${review.rating} sao cho khóa học "${course.title}".`,
+        type: 'course_review',
+        link: `/instructor/reviews?reviewId=${review._id.toString()}`,
+      });
+    }
+
     return {
       review,
       courseStats: {
@@ -82,7 +95,7 @@ export class ReviewService {
   /**
    * Lấy danh sách đánh giá của khóa học kèm thống kê phân bổ sao
    */
-  static async getCourseReviews(courseIdOrSlug: string, page = 1, limit = 20) {
+  static async getCourseReviews(courseIdOrSlug: string, page = 1, limit = 20, focusId?: string) {
     const courseId = await this.resolveCourseId(courseIdOrSlug);
 
     const safePage = Math.max(1, Math.floor(Number(page)) || 1);
@@ -101,6 +114,22 @@ export class ReviewService {
       Review.find({ courseId }).select('rating').lean(),
     ]);
 
+    let finalReviews: any[] = reviews;
+    if (
+      safePage === 1 &&
+      focusId &&
+      Types.ObjectId.isValid(focusId) &&
+      !reviews.some((r: any) => r._id.toString() === focusId)
+    ) {
+      const focused = await Review.findOne({ _id: focusId, courseId })
+        .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
+        .lean();
+      if (focused) {
+        finalReviews = [focused, ...reviews];
+      }
+    }
+
     // Thống kê phân bổ sao (5★, 4★, 3★, 2★, 1★)
     const breakdown: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
     let sumRating = 0;
@@ -115,7 +144,7 @@ export class ReviewService {
     const averageRating = total > 0 ? parseFloat((sumRating / total).toFixed(1)) : 0;
 
     return {
-      reviews,
+      reviews: finalReviews,
       stats: {
         totalReviews: total,
         averageRating,
@@ -150,6 +179,7 @@ export class ReviewService {
       replied?: 'true' | 'false' | 'all';
       page?: number;
       limit?: number;
+      focusId?: string;
     }
   ) {
     const courses = await Course.find({ instructorId })
@@ -229,8 +259,26 @@ export class ReviewService {
       Review.countDocuments(filter),
     ]);
 
+    let finalReviews: any[] = reviews;
+    const focusId = query.focusId;
+    if (
+      page === 1 &&
+      focusId &&
+      Types.ObjectId.isValid(focusId) &&
+      !reviews.some((r: any) => r._id.toString() === focusId)
+    ) {
+      const focused = await Review.findOne({ _id: focusId, ...baseFilter })
+        .populate('userId', 'profile.firstName profile.lastName profile.avatar role')
+        .populate('courseId', 'title slug thumbnail')
+        .populate('instructorReply.repliedBy', 'profile.firstName profile.lastName profile.avatar role')
+        .lean();
+      if (focused) {
+        finalReviews = [focused, ...reviews];
+      }
+    }
+
     return {
-      reviews,
+      reviews: finalReviews,
       courses,
       summary: {
         totalAll,
@@ -300,8 +348,8 @@ export class ReviewService {
         userId: review.userId.toString(),
         title: 'Giảng viên đã phản hồi đánh giá của bạn',
         message: `Giảng viên khóa học "${course.title}" vừa gửi phản hồi cho đánh giá của bạn.`,
-        type: 'system',
-        link: `/courses/${course.slug}`,
+        type: 'course_review',
+        link: `/courses/${course.slug}?reviewId=${review._id.toString()}`,
       });
     }
 

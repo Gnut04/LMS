@@ -19,6 +19,7 @@ import { Section } from '../../src/modules/sections/section.model';
 import { Lesson } from '../../src/modules/lessons/lesson.model';
 import { Enrollment } from '../../src/modules/enrollments/enrollment.model';
 import { Progress } from '../../src/modules/progress/progress.model';
+import { Notification } from '../../src/modules/notifications/notification.model';
 import { hashPassword } from '../../src/utils/hash';
 import { connectTestDb, clearTestDb, disconnectTestDb } from '../helpers/testDb';
 
@@ -457,5 +458,245 @@ describe('Integration: Manual Lesson Completion & Quiz Prerequisite Gate', () =>
       .set('Authorization', `Bearer ${studentA.token}`);
     expect(blockedDetailAfterUncheck.status).toBe(403);
     expect(blockedDetailAfterUncheck.body.error?.code).toBe('QUIZ_PREREQUISITES_NOT_MET');
+  });
+
+  it('supports Multi-Quiz per Section (max 1 quiz/section, reorder guard, independent section prerequisite gates, and courseCompleted notifications)', async () => {
+    const instructor = await createAndLoginUser('inst.multiquiz@test.com', 'instructor');
+    const student = await createAndLoginUser('stu.multiquiz@test.com', 'student');
+
+    const category = await Category.create({
+      name: 'MultiQuiz Cat',
+      slug: 'multiquiz-cat',
+      isActive: true,
+    });
+    const course = await Course.create({
+      title: 'Multi-Quiz Course',
+      slug: 'multi-quiz-course',
+      description: 'Multi-Quiz Course description',
+      shortDescription: 'Short',
+      thumbnail: 'https://example.com/thumb.png',
+      categoryId: category._id,
+      instructorId: instructor.user._id,
+      price: 150000,
+      isFree: false,
+      status: 'draft',
+    });
+
+    const sec1 = await Section.create({ courseId: course._id, title: 'Chương 1: Nền tảng', order: 1 });
+    const sec2 = await Section.create({ courseId: course._id, title: 'Chương 2: Nâng cao', order: 2 });
+    const sec3 = await Section.create({ courseId: course._id, title: 'Chương 3: Đánh giá nhanh', order: 3 });
+
+    // Create content lessons in Section 1 & Section 2 (Section 3 has 0 content lessons -> quiz-only section)
+    const sec1ContentRes = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec1._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Bài 1.1', type: 'article', content: { text: 'Nội dung 1.1' } });
+    expect(sec1ContentRes.status).toBe(201);
+    const sec1ContentId = sec1ContentRes.body.data._id as string;
+
+    const sec2ContentRes = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec2._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Bài 2.1', type: 'article', content: { text: 'Nội dung 2.1' } });
+    expect(sec2ContentRes.status).toBe(201);
+    const sec2ContentId = sec2ContentRes.body.data._id as string;
+
+    // 1. Create Quiz in Section 1 (201) and Quiz in Section 2 (201) and Quiz-only Section 3 (201)
+    const quiz1Create = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec1._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Quiz Chương 1', type: 'quiz', content: {} });
+    expect(quiz1Create.status).toBe(201);
+    const quiz1Id = quiz1Create.body.data._id as string;
+
+    const quiz2Create = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec2._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Quiz Chương 2', type: 'quiz', content: {} });
+    expect(quiz2Create.status).toBe(201);
+    const quiz2Id = quiz2Create.body.data._id as string;
+
+    const quiz3Create = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec3._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Quiz Chương 3 (Không có bài nội dung)', type: 'quiz', content: {} });
+    expect(quiz3Create.status).toBe(201);
+    const quiz3Id = quiz3Create.body.data._id as string;
+
+    // Updating Quiz 1 title while Quiz 2 exists in another section MUST succeed (200)
+    const quiz1Rename = await request(app)
+      .patch(`/api/v1/lessons/${quiz1Id}`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Quiz Chương 1 (Updated)' });
+    expect(quiz1Rename.status).toBe(200);
+
+    // Creating a 2nd Quiz in Section 1 MUST be blocked (409)
+    const dupQuizSameSec = await request(app)
+      .post(`/api/v1/courses/${course._id.toString()}/sections/${sec1._id.toString()}/lessons`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ title: 'Quiz Trùng Chương 1', type: 'quiz', content: {} });
+    expect(dupQuizSameSec.status).toBe(409);
+
+    // Changing content lesson in Section 1 to type='quiz' when Section 1 already has a Quiz MUST be blocked (409)
+    const convertToDupQuiz = await request(app)
+      .patch(`/api/v1/lessons/${sec1ContentId}`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({ type: 'quiz' });
+    expect(convertToDupQuiz.status).toBe(409);
+
+    // Reordering Quiz 2 into Section 1 (merging 2 quizzes into 1 section) MUST be blocked (409)
+    const mergeQuizzesReorder = await request(app)
+      .patch(`/api/v1/courses/${course._id.toString()}/sections/reorder`)
+      .set('Authorization', `Bearer ${instructor.token}`)
+      .send({
+        lessons: [{ id: quiz2Id, sectionId: sec1._id.toString(), order: 3 }],
+      });
+    expect(mergeQuizzesReorder.status).toBe(409);
+
+    // Save questions for Quiz 1, Quiz 2, and Quiz 3
+    for (const qLessonId of [quiz1Id, quiz2Id, quiz3Id]) {
+      const saveRes = await request(app)
+        .post(`/api/v1/quizzes/lesson/${qLessonId}`)
+        .set('Authorization', `Bearer ${instructor.token}`)
+        .send({
+          passingScore: 80,
+          questions: [{ question: '1 + 1 = ?', options: ['1', '2'], correctOption: 1, explanation: '2' }],
+        });
+      expect(saveRes.status).toBe(200);
+    }
+
+    await Course.findByIdAndUpdate(course._id, { status: 'published' });
+    await Enrollment.create({
+      userId: student.user._id,
+      courseId: course._id,
+      status: 'active',
+      price: 150000,
+    });
+
+    // 2. Section 3 has 0 content lessons -> Quiz 3 is unlocked by default (200)
+    const getQuiz3 = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz3Id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(getQuiz3.status).toBe(200);
+
+    // Progress API includes sectionQuizUnlockStatus for all 3 sections
+    const initialProgress = await request(app)
+      .get(`/api/v1/enrollments/progress/${course._id.toString()}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(initialProgress.status).toBe(200);
+    expect(initialProgress.body.data.sectionQuizUnlockStatus[sec1._id.toString()]).toEqual({
+      totalContentLessons: 1,
+      completedContentLessons: 0,
+      canTakeQuiz: false,
+    });
+    expect(initialProgress.body.data.sectionQuizUnlockStatus[sec2._id.toString()]).toEqual({
+      totalContentLessons: 1,
+      completedContentLessons: 0,
+      canTakeQuiz: false,
+    });
+    expect(initialProgress.body.data.sectionQuizUnlockStatus[sec3._id.toString()]).toEqual({
+      totalContentLessons: 0,
+      completedContentLessons: 0,
+      canTakeQuiz: true,
+    });
+
+    // 3. Complete Section 1 content -> Quiz 1 unlocked (200), Quiz 2 STILL locked (403 QUIZ_PREREQUISITES_NOT_MET)
+    const checkSec1 = await request(app)
+      .patch('/api/v1/enrollments/progress')
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ courseId: course._id.toString(), lessonId: sec1ContentId });
+    expect(checkSec1.status).toBe(200);
+
+    const getQuiz1Unlocked = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz1Id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(getQuiz1Unlocked.status).toBe(200);
+
+    const getQuiz2Locked = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz2Id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(getQuiz2Locked.status).toBe(403);
+    expect(getQuiz2Locked.body.error?.code).toBe('QUIZ_PREREQUISITES_NOT_MET');
+
+    // 5a. Pass Quiz 1 while Section 2 is incomplete -> courseCompleted=false, enrollment='active', section-quiz notification
+    const passQuiz1 = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quiz1Id}/submit`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ answers: { '0': 1 } });
+    expect(passQuiz1.status).toBe(200);
+    expect(passQuiz1.body.data.passed).toBe(true);
+    expect(passQuiz1.body.data.courseCompleted).toBe(false);
+    const quiz1AttemptId = passQuiz1.body.data.attemptId as string;
+
+    const enrAfterQuiz1 = await Enrollment.findOne({ userId: student.user._id, courseId: course._id }).lean();
+    expect(enrAfterQuiz1?.status).toBe('active');
+
+    const sec1Notif = await Notification.findOne({
+      userId: student.user._id,
+      title: { $regex: /vượt qua bài kiểm tra chương/i },
+    }).lean();
+    expect(sec1Notif).toBeTruthy();
+
+    // Complete Section 2 content & pass Quiz 2 & Quiz 3 -> courseCompleted=true, enrollment='completed'
+    await request(app)
+      .patch('/api/v1/enrollments/progress')
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ courseId: course._id.toString(), lessonId: sec2ContentId });
+
+    const passQuiz2 = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quiz2Id}/submit`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ answers: { '0': 1 } });
+    expect(passQuiz2.status).toBe(200);
+    expect(passQuiz2.body.data.passed).toBe(true);
+    expect(passQuiz2.body.data.courseCompleted).toBe(false);
+
+    const passQuiz3 = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quiz3Id}/submit`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ answers: { '0': 1 } });
+    expect(passQuiz3.status).toBe(200);
+    expect(passQuiz3.body.data.passed).toBe(true);
+    expect(passQuiz3.body.data.courseCompleted).toBe(true);
+
+    const enrCompleted = await Enrollment.findOne({ userId: student.user._id, courseId: course._id }).lean();
+    expect(enrCompleted?.status).toBe('completed');
+
+    const courseDoneNotif = await Notification.findOne({
+      userId: student.user._id,
+      title: 'Chúc mừng hoàn thành khóa học!',
+    }).lean();
+    expect(courseDoneNotif).toBeTruthy();
+
+    // 4. Uncheck Section 1 content -> ONLY locks Quiz 1 (GET, submit, my-attempts/:id = 403), Enrollment reverts to 'active', Quiz 2 stays UNLOCKED (200)
+    const uncheckSec1 = await request(app)
+      .patch('/api/v1/enrollments/progress')
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ courseId: course._id.toString(), lessonId: sec1ContentId });
+    expect(uncheckSec1.status).toBe(200);
+
+    const enrReverted = await Enrollment.findOne({ userId: student.user._id, courseId: course._id }).lean();
+    expect(enrReverted?.status).toBe('active');
+
+    const quiz1GetLocked = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz1Id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(quiz1GetLocked.status).toBe(403);
+
+    const quiz1SubmitLocked = await request(app)
+      .post(`/api/v1/quizzes/lesson/${quiz1Id}/submit`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ answers: { '0': 1 } });
+    expect(quiz1SubmitLocked.status).toBe(403);
+
+    const quiz1DetailLocked = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz1Id}/my-attempts/${quiz1AttemptId}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(quiz1DetailLocked.status).toBe(403);
+
+    const quiz2StillUnlocked = await request(app)
+      .get(`/api/v1/quizzes/lesson/${quiz2Id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(quiz2StillUnlocked.status).toBe(200);
   });
 });

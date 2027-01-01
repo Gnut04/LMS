@@ -21,6 +21,7 @@ import {
   Wallet,
   GraduationCap,
   MessageSquare,
+  Star,
   Info,
   Trash2,
   ChevronLeft,
@@ -48,6 +49,8 @@ function getNotificationIcon(type: NotificationType) {
     case 'qa_question':
     case 'qa_reply':
       return { icon: MessageSquare, bg: 'bg-indigo-50 text-indigo-600 border-indigo-200' };
+    case 'course_review':
+      return { icon: Star, bg: 'bg-amber-50 text-amber-600 border-amber-200' };
     default:
       return { icon: Info, bg: 'bg-slate-50 text-slate-600 border-slate-200' };
   }
@@ -135,8 +138,8 @@ export function Notifications() {
     if (!item.isRead) {
       markReadMutation.mutate(item._id);
     }
-    if (item.link) {
-      navigate(item.link);
+    if (item.link && item.link.startsWith('/')) {
+      navigate(item.link, { state: { highlightNonce: Date.now() } });
     }
   };
 

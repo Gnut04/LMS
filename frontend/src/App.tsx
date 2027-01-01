@@ -16,6 +16,7 @@ const CourseDetail = lazy(() => import('./pages/CourseDetail').then((m) => ({ de
 const CoursePlayer = lazy(() => import('./pages/CoursePlayer').then((m) => ({ default: m.CoursePlayer })));
 const MyCourses = lazy(() => import('./pages/MyCourses').then((m) => ({ default: m.MyCourses })));
 const MyOrders = lazy(() => import('./pages/MyOrders').then((m) => ({ default: m.MyOrders })));
+const Cart = lazy(() => import('./pages/Cart').then((m) => ({ default: m.Cart })));
 const Notifications = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.Notifications })));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 const ProfileSettings = lazy(() => import('./pages/ProfileSettings').then((m) => ({ default: m.ProfileSettings })));
@@ -29,6 +30,7 @@ const CourseEditor = lazy(() => import('./pages/instructor/CourseEditor').then((
 const InstructorRevenue = lazy(() => import('./pages/instructor/InstructorRevenue').then((m) => ({ default: m.InstructorRevenue })));
 const InstructorQA = lazy(() => import('./pages/instructor/InstructorQA').then((m) => ({ default: m.InstructorQA })));
 const InstructorReviews = lazy(() => import('./pages/instructor/InstructorReviews').then((m) => ({ default: m.InstructorReviews })));
+const InstructorCoupons = lazy(() => import('./pages/instructor/InstructorCoupons').then((m) => ({ default: m.InstructorCoupons })));
 const AdminLayout = lazy(() => import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout })));
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
 const AdminCourses = lazy(() => import('./pages/admin/AdminCourses').then((m) => ({ default: m.AdminCourses })));
@@ -60,6 +62,7 @@ function App() {
               <Route path="/explore" element={<Explore />} />
               <Route path="/my-courses" element={<MyCourses />} />
               <Route path="/my-orders" element={<MyOrders />} />
+              <Route path="/cart" element={<Cart />} />
               <Route path="/notifications" element={<Notifications />} />
               <Route path="/profile" element={<ProfileSettings />} />
               <Route path="/settings" element={<ProfileSettings />} />
@@ -86,6 +89,7 @@ function App() {
                 <Route path="courses" element={<InstructorDashboard />} />
                 <Route path="courses/new" element={<CourseEditor />} />
                 <Route path="courses/:id/edit" element={<CourseEditor />} />
+                <Route path="coupons" element={<InstructorCoupons />} />
                 <Route path="qa" element={<InstructorQA />} />
                 <Route path="reviews" element={<InstructorReviews />} />
                 <Route path="revenue" element={<InstructorRevenue />} />

@@ -27,6 +27,7 @@ export interface QuizSubmitResult {
   attemptNumber?: number;
   scorePercentage: number;
   passed: boolean;
+  courseCompleted?: boolean;
   correctCount: number;
   totalQuestions: number;
   passingScore?: number;

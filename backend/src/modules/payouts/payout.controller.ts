@@ -26,11 +26,12 @@ export class PayoutController {
   static async getInstructorTransactions(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const instructorId = req.user!.userId;
-      const { page, limit, courseId } = req.query;
+      const { page, limit, courseId, focusId } = req.query;
       const data = await PayoutService.getInstructorTransactions(instructorId, {
         page: Number(page) || 1,
         limit: Number(limit) || 20,
         courseId: courseId ? String(courseId) : undefined,
+        focusId: focusId ? String(focusId) : undefined,
       });
       res.status(200).json({ success: true, data });
     } catch (error) {

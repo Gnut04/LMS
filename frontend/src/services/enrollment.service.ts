@@ -7,6 +7,12 @@ export interface LessonProgressRecord {
   lastPosition?: number;
 }
 
+export interface SectionQuizUnlockInfo {
+  totalContentLessons: number;
+  completedContentLessons: number;
+  canTakeQuiz: boolean;
+}
+
 export interface CourseProgressResponse {
   courseId: string;
   completedLessonIds: string[];
@@ -16,6 +22,7 @@ export interface CourseProgressResponse {
   nonQuizTotalLessons?: number;
   nonQuizCompletedCount?: number;
   canTakeQuiz?: boolean;
+  sectionQuizUnlockStatus?: Record<string, SectionQuizUnlockInfo>;
   progressRecords?: LessonProgressRecord[];
   lastAccessedAt?: string;
 }

@@ -363,7 +363,7 @@ export class CourseService {
       'Khóa học mới chờ duyệt',
       `Giảng viên vừa gửi yêu cầu phê duyệt cho khóa học "${course.title}".`,
       'course_submitted',
-      '/admin/courses'
+      `/admin/courses?courseId=${course._id.toString()}`
     );
 
     return course;

@@ -7,27 +7,49 @@
  */
 
 import { useState, useEffect } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type InstructorRequestItem } from '@/services/admin.service';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { Button } from '@/components/ui/button';
 import { CheckCircle, XCircle, Clock, GraduationCap, ChevronLeft, ChevronRight, Phone } from 'lucide-react';
 
-type TabStatus = 'pending' | 'approved' | 'rejected';
+type TabStatus = 'all' | 'pending' | 'approved' | 'rejected';
 
 export function AdminInstructorRequests() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<TabStatus>('pending');
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const targetUserId = searchParams.get('userId');
+
+  const [tabOverride, setTabOverride] = useState<{ key: string; tab: TabStatus } | null>(null);
+  const activeTab: TabStatus =
+    tabOverride && tabOverride.key === location.key
+      ? tabOverride.tab
+      : targetUserId
+      ? 'all'
+      : 'pending';
+  const setActiveTab = (tab: TabStatus) => setTabOverride({ key: location.key, tab });
+
   const [page, setPage] = useState(1);
   const [approveModal, setApproveModal] = useState<{ userId: string; name: string } | null>(null);
   const [rejectModal, setRejectModal] = useState<{ userId: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['admin-instructor-requests', activeTab, page],
-    queryFn: () => adminService.getInstructorRequests({ status: activeTab, page, limit: 15 }),
+    queryKey: ['admin-instructor-requests', activeTab, page, targetUserId],
+    queryFn: () =>
+      adminService.getInstructorRequests({
+        status: activeTab,
+        page,
+        limit: 15,
+        focusId: page === 1 && targetUserId ? targetUserId : undefined,
+      }),
   });
+
+  const { highlightedId } = useHighlightTarget(targetUserId, !isLoading && Boolean(data));
 
   const responseData = (data as any)?.data;
   const users: InstructorRequestItem[] = responseData?.users || [];
@@ -86,6 +108,7 @@ export function AdminInstructorRequests() {
   };
 
   const tabs: { key: TabStatus; label: string; color: string }[] = [
+    { key: 'all', label: 'Tất cả', color: 'text-slate-700' },
     { key: 'pending', label: 'Chờ duyệt', color: 'text-amber-600' },
     { key: 'approved', label: 'Đã duyệt', color: 'text-emerald-600' },
     { key: 'rejected', label: 'Đã từ chối', color: 'text-red-500' },
@@ -163,7 +186,13 @@ export function AdminInstructorRequests() {
                   const userAvatar = u.profile?.avatar || (u as any).avatar;
 
                   return (
-                    <tr key={u._id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={u._id}
+                      data-highlight-id={u._id}
+                      className={`hover:bg-slate-50/80 transition-colors ${
+                        highlightedId === u._id ? 'notification-highlight-target' : ''
+                      }`}
+                    >
                       {/* User Info */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">

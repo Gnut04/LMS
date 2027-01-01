@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/Header';
 import { orderService, type StudentOrderItem } from '@/services/order.service';
 import { useAuthStore } from '@/store/auth.store';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { Button } from '@/components/ui/button';
 import {
   Receipt,
@@ -54,6 +55,8 @@ type FilterTab = 'all' | 'completed' | 'pending' | 'refunded' | 'other';
 
 export function MyOrders() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const targetOrderId = searchParams.get('orderId');
   const { isAuthenticated, accessToken, isAuthInitializing } = useAuthStore();
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
 
@@ -68,6 +71,12 @@ export function MyOrders() {
     queryFn: () => orderService.getMyOrders(),
     enabled: isAuthenticated && !!accessToken,
   });
+
+  const { highlightedId } = useHighlightTarget(
+    targetOrderId,
+    !isLoading && Boolean(ordersRes),
+    { notFoundMessage: 'Đơn hàng này không còn tồn tại trong lịch sử của bạn.' }
+  );
 
   const orders: StudentOrderItem[] = useMemo(() => {
     return (ordersRes as any)?.data || [];
@@ -201,7 +210,10 @@ export function MyOrders() {
               return (
                 <div
                   key={order._id}
-                  className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs hover:border-slate-300 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  data-highlight-id={order._id}
+                  className={`bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs hover:border-slate-300 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                    highlightedId === order._id ? 'notification-highlight-target' : ''
+                  }`}
                 >
                   <div className="flex items-start gap-4 min-w-0">
                     {/* Thumbnail */}
@@ -238,7 +250,49 @@ export function MyOrders() {
                         </span>
                       </div>
 
-                      {course ? (
+                      {Array.isArray(order.items) && order.items.length > 1 ? (
+                        <div className="space-y-1.5">
+                          <span className="inline-block text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                            Đơn giỏ hàng ({order.items.length} khóa học)
+                          </span>
+                          <ul className="space-y-1">
+                            {order.items.map((it, idx) => {
+                              const itemCourse =
+                                typeof it.courseId === 'object' ? it.courseId : null;
+                              return (
+                                <li
+                                  key={itemCourse?._id || idx}
+                                  className="flex flex-wrap items-center gap-2 text-xs"
+                                >
+                                  {itemCourse ? (
+                                    <Link
+                                      to={`/courses/${itemCourse.slug}`}
+                                      className="font-bold text-slate-900 hover:text-blue-600 transition-colors"
+                                    >
+                                      • {itemCourse.title}
+                                    </Link>
+                                  ) : (
+                                    <span className="text-slate-500 italic">• Khóa học</span>
+                                  )}
+                                  {it.couponCode && (
+                                    <span className="text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
+                                      {it.couponCode} (-{it.discountAmount.toLocaleString('vi-VN')}đ)
+                                    </span>
+                                  )}
+                                  {order.status === 'completed' && itemCourse && (
+                                    <Link
+                                      to={`/courses/${itemCourse.slug}/learn`}
+                                      className="text-[11px] font-semibold text-blue-600 hover:underline"
+                                    >
+                                      Vào học →
+                                    </Link>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      ) : course ? (
                         <Link
                           to={`/courses/${course.slug}`}
                           className="block text-sm font-bold text-slate-900 hover:text-blue-600 transition-colors truncate"
@@ -251,6 +305,13 @@ export function MyOrders() {
                           Khóa học không còn tồn tại trên hệ thống
                         </p>
                       )}
+
+                      {order.discountAmount && order.discountAmount > 0 ? (
+                        <p className="text-[11px] font-semibold text-emerald-700">
+                          Đã áp mã giảm giá: tiết kiệm{' '}
+                          {Number(order.discountAmount).toLocaleString('vi-VN')} đ
+                        </p>
+                      ) : null}
 
                       <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
                         <span className="inline-flex items-center gap-1">
@@ -294,17 +355,19 @@ export function MyOrders() {
                       </Link>
                     )}
 
-                    {order.status === 'completed' && course && (
-                      <Link to={`/courses/${course.slug}/learn`}>
-                        <Button
-                          size="sm"
-                          className="bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs h-8 px-3.5"
-                        >
-                          <PlayCircle className="w-3.5 h-3.5 mr-1.5" />
-                          Vào học ngay
-                        </Button>
-                      </Link>
-                    )}
+                    {order.status === 'completed' &&
+                      !(Array.isArray(order.items) && order.items.length > 1) &&
+                      course && (
+                        <Link to={`/courses/${course.slug}/learn`}>
+                          <Button
+                            size="sm"
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs h-8 px-3.5"
+                          >
+                            <PlayCircle className="w-3.5 h-3.5 mr-1.5" />
+                            Vào học ngay
+                          </Button>
+                        </Link>
+                      )}
                   </div>
                 </div>
               );

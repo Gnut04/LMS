@@ -314,14 +314,14 @@ export class LessonService {
     assertMediaKeyBelongsToCourse(content?.videoUrl, targetCourseId, userRole);
     assertMediaKeyBelongsToCourse(content?.fileUrl, targetCourseId, userRole);
 
-    // Mỗi khóa học chỉ được phép có tối đa 01 bài Quiz cuối khóa
+    // Mỗi chương học chỉ được phép có tối đa 01 bài Quiz
     if (type === 'quiz') {
       const existingQuiz = await Lesson.findOne({
-        courseId: section.courseId,
+        sectionId: section._id,
         type: 'quiz',
       });
       if (existingQuiz) {
-        throw Errors.conflict('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
+        throw Errors.conflict('Mỗi chương học chỉ được phép có tối đa 01 bài kiểm tra (Quiz).');
       }
     }
 
@@ -455,14 +455,14 @@ export class LessonService {
     if (effectiveNextType === 'quiz') {
       updateData.isPreview = false;
 
-      // Kiểm tra nếu đổi sang quiz mà khóa học đã có bài quiz khác
+      // Kiểm tra nếu đổi sang quiz mà chương học đã có bài quiz khác
       const existingQuiz = await Lesson.findOne({
-        courseId: currentLesson.courseId,
+        sectionId: currentLesson.sectionId,
         type: 'quiz',
         _id: { $ne: currentLesson._id },
       });
       if (existingQuiz) {
-        throw Errors.conflict('Mỗi khóa học chỉ được phép có duy nhất 01 bài kiểm tra (Quiz) đánh giá cuối khóa.');
+        throw Errors.conflict('Mỗi chương học chỉ được phép có tối đa 01 bài kiểm tra (Quiz).');
       }
     }
 

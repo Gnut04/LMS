@@ -39,6 +39,8 @@ import quizRoutes from './modules/quizzes/quiz.route';
 import payoutRoutes from './modules/payouts/payout.route';
 import notificationRoutes from './modules/notifications/notification.route';
 import userRoutes from './modules/users/user.route';
+import couponRoutes from './modules/coupons/coupon.route';
+import cartRoutes from './modules/cart/cart.route';
 
 import { corsOptions } from './config/cors';
 import { env, isDev, isTest } from './config/env';
@@ -149,6 +151,8 @@ app.use('/api/v1/quizzes', quizRoutes);
 app.use('/api/v1/payouts', payoutRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/users', userRoutes);
+app.use('/api/v1/coupons', couponRoutes);
+app.use('/api/v1/cart', cartRoutes);
 app.use('/api/v1', uploadRoutes);
 // app.use('/api/v1/users', userRoutes);
 // app.use('/api/v1/courses', courseRoutes);

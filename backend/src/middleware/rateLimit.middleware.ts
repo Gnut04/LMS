@@ -104,6 +104,23 @@ export const webhookRateLimiter = rateLimit({
   },
 });
 
+// ─── Lane 2B: Coupon Validate Anti-Brute-Force ───────────────────────────────
+export const couponValidateRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 phút
+  limit: (req) => resolveTestLimitOverride(req) ?? 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => shouldSkipInTest(req) || req.method === 'OPTIONS',
+  keyGenerator: (req) => `coupon_validate:${getClientIp(req)}`,
+  message: {
+    success: false,
+    error: {
+      code: 'COUPON_RATE_LIMIT_EXCEEDED',
+      message: 'Bạn đã thử quá nhiều mã giảm giá trong thời gian ngắn. Vui lòng thử lại sau.',
+    },
+  },
+});
+
 // ─── Lane 3: General REST API ────────────────────────────────────────────────
 export const apiRateLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,

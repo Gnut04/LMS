@@ -5,10 +5,11 @@
  */
 
 import { Link, useLocation } from 'react-router-dom';
-import { BookOpen, MessageSquare, Star, Wallet } from 'lucide-react';
+import { BookOpen, MessageSquare, Star, Tag, Wallet } from 'lucide-react';
 
 const STUDIO_NAV_ITEMS = [
   { to: '/instructor/courses', label: 'Khóa học', icon: BookOpen },
+  { to: '/instructor/coupons', label: 'Mã giảm giá', icon: Tag },
   { to: '/instructor/qa', label: 'Hỏi đáp (Q&A)', icon: MessageSquare },
   { to: '/instructor/reviews', label: 'Đánh giá (Reviews)', icon: Star },
   { to: '/instructor/revenue', label: 'Doanh thu & Phân tích', icon: Wallet },

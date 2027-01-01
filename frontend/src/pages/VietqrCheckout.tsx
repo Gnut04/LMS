@@ -33,18 +33,35 @@ import { queryClient } from '@/lib/queryClient';
 import { useAuthStore } from '@/store/auth.store';
 import { toast } from '@/store/toast.store';
 
-function syncEnrollmentCaches(courseId?: string) {
-  if (!courseId) return;
-  queryClient.setQueryData(['course-enrollment', courseId], {
-    success: true,
-    data: { isEnrolled: true },
-  });
-  queryClient.invalidateQueries({ queryKey: ['course-enrollment', courseId] });
+function syncEnrollmentCaches(courseIds: string[]) {
+  const uniqueIds = Array.from(new Set(courseIds.filter(Boolean)));
+  for (const cid of uniqueIds) {
+    queryClient.setQueryData(['course-enrollment', cid], {
+      success: true,
+      data: { isEnrolled: true },
+    });
+    queryClient.invalidateQueries({ queryKey: ['course-enrollment', cid] });
+  }
   queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
   queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
   queryClient.invalidateQueries({ queryKey: ['my-courses'] });
   queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+  queryClient.invalidateQueries({ queryKey: ['cart'] });
   queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+}
+
+function extractOrderCourseIds(items?: any[], fallbackCourseId?: string): string[] {
+  const ids: string[] = [];
+  if (Array.isArray(items)) {
+    for (const it of items) {
+      const cid = typeof it?.courseId === 'object' ? it.courseId?._id : it?.courseId;
+      if (cid) ids.push(String(cid));
+    }
+  }
+  if (ids.length === 0 && fallbackCourseId) {
+    ids.push(fallbackCourseId);
+  }
+  return ids;
 }
 
 export function VietqrCheckout() {
@@ -99,17 +116,21 @@ export function VietqrCheckout() {
       if ((pollInfo?.isEnrolled || pollInfo?.status === 'completed') && !isSuccessPaid) {
         setIsSuccessPaid(true);
         toast.success('Đã nhận được thanh toán! Đang mở khóa học...');
-        syncEnrollmentCaches(pollInfo?.course?._id || data?.data?.course?._id);
+        const resolvedItems = pollInfo?.items || data?.data?.items || data?.data?.order?.items;
+        const cids = extractOrderCourseIds(
+          resolvedItems,
+          pollInfo?.course?._id || data?.data?.course?._id
+        );
+        syncEnrollmentCaches(cids);
 
         if (redirectTimerRef.current) {
           window.clearTimeout(redirectTimerRef.current);
         }
+        const isMulti = Array.isArray(resolvedItems) && resolvedItems.length > 1;
         const targetSlug = pollInfo?.course?.slug || data?.data?.course?.slug;
-        if (targetSlug) {
-          redirectTimerRef.current = window.setTimeout(() => {
-            navigate(`/courses/${targetSlug}/learn`);
-          }, 1800);
-        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          navigate(isMulti ? '/my-courses' : targetSlug ? `/courses/${targetSlug}/learn` : '/my-courses');
+        }, 1800);
       }
       return pollInfo;
     },
@@ -139,8 +160,12 @@ export function VietqrCheckout() {
     effectiveStatus === 'refunded';
 
   useEffect(() => {
-    if (initialOrderStatus === 'completed' && data?.data?.course?._id) {
-      syncEnrollmentCaches(data.data.course._id);
+    if (initialOrderStatus === 'completed' && data?.data) {
+      const cids = extractOrderCourseIds(
+        data.data.items || data.data.order?.items,
+        data.data.course?._id
+      );
+      syncEnrollmentCaches(cids);
     }
   }, [initialOrderStatus, data]);
 
@@ -159,17 +184,18 @@ export function VietqrCheckout() {
       if (responseData.isEnrolled) {
         setIsSuccessPaid(true);
         toast.success(responseData.message || 'Thanh toán thành công! Chúc bạn học tốt!');
-        syncEnrollmentCaches(data?.data?.course?._id);
+        const resolvedItems = responseData.items || data?.data?.items || data?.data?.order?.items;
+        const cids = extractOrderCourseIds(resolvedItems, data?.data?.course?._id);
+        syncEnrollmentCaches(cids);
 
         if (redirectTimerRef.current) {
           window.clearTimeout(redirectTimerRef.current);
         }
+        const isMulti = Array.isArray(resolvedItems) && resolvedItems.length > 1;
         const targetSlug = data?.data?.course?.slug;
-        if (targetSlug) {
-          redirectTimerRef.current = window.setTimeout(() => {
-            navigate(`/courses/${targetSlug}/learn`);
-          }, 1200);
-        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          navigate(isMulti ? '/my-courses' : targetSlug ? `/courses/${targetSlug}/learn` : '/my-courses');
+        }, 1200);
       } else {
         toast.warning(
           responseData.message ||
@@ -223,7 +249,9 @@ export function VietqrCheckout() {
     );
   }
 
-  const { course, bankDetails } = data.data;
+  const { course, bankDetails, order } = data.data;
+  const orderItems = data.data.items || order?.items || [];
+  const isMultiCourse = orderItems.length > 1;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800">
@@ -234,10 +262,11 @@ export function VietqrCheckout() {
           {/* Top Bar Navigation */}
           <div className="flex items-center justify-between">
             <button
-              onClick={() => navigate(`/courses/${course.slug}`)}
+              onClick={() => navigate(isMultiCourse ? '/cart' : `/courses/${course.slug}`)}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors"
             >
-              <ArrowLeft className="w-4 h-4" /> Quay lại khóa học
+              <ArrowLeft className="w-4 h-4" />{' '}
+              {isMultiCourse ? 'Quay lại giỏ hàng' : 'Quay lại khóa học'}
             </button>
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200/60">
               <ShieldCheck className="w-3.5 h-3.5" /> Chuyển khoản an toàn Napas 247
@@ -252,14 +281,25 @@ export function VietqrCheckout() {
               </div>
               <h2 className="text-xl font-bold text-slate-900">Thanh toán Thành Công!</h2>
               <p className="text-sm text-slate-600">
-                Đơn hàng đăng ký khóa học <strong>{course.title}</strong> đã được kích hoạt.
+                {isMultiCourse ? (
+                  <>
+                    Đơn hàng đăng ký <strong>{orderItems.length} khóa học</strong> đã được kích hoạt
+                    thành công.
+                  </>
+                ) : (
+                  <>
+                    Đơn hàng đăng ký khóa học <strong>{course.title}</strong> đã được kích hoạt.
+                  </>
+                )}
               </p>
               <div className="pt-2 space-y-2">
                 <Button
-                  onClick={() => navigate(`/courses/${course.slug}/learn`)}
+                  onClick={() =>
+                    navigate(isMultiCourse ? '/my-courses' : `/courses/${course.slug}/learn`)
+                  }
                   className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl h-11 text-xs flex items-center justify-center gap-1.5"
                 >
-                  <span>Vào học ngay</span>
+                  <span>{isMultiCourse ? 'Đến Khóa học của tôi' : 'Vào học ngay'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Button>
                 <Link
@@ -306,11 +346,24 @@ export function VietqrCheckout() {
             <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
               <div className="p-6 bg-gradient-to-br from-blue-600 to-indigo-700 text-white space-y-2 text-center">
                 <span className="inline-block text-[11px] font-semibold uppercase tracking-wider bg-white/20 text-white px-2.5 py-0.5 rounded-full">
-                  Thanh toán Khóa học
+                  {isMultiCourse ? `Thanh toán Giỏ hàng (${orderItems.length} khóa học)` : 'Thanh toán Khóa học'}
                 </span>
                 <h1 className="text-lg sm:text-xl font-bold leading-tight line-clamp-2">
-                  {course.title}
+                  {isMultiCourse
+                    ? orderItems
+                        .map((it: any) =>
+                          typeof it.courseId === 'object' ? it.courseId?.title : ''
+                        )
+                        .filter(Boolean)
+                        .join(' + ') || `${orderItems.length} khóa học`
+                    : course.title}
                 </h1>
+                {order?.discountAmount && order.discountAmount > 0 ? (
+                  <p className="text-xs text-blue-100">
+                    Tiết kiệm {Number(order.discountAmount).toLocaleString('vi-VN')} đ từ mã giảm
+                    giá
+                  </p>
+                ) : null}
                 <div className="pt-2">
                   <span className="text-2xl sm:text-3xl font-extrabold text-amber-300">
                     {bankDetails.amount.toLocaleString('vi-VN')} đ

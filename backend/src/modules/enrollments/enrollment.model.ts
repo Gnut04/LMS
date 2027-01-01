@@ -34,7 +34,11 @@ export interface IEnrollment extends Document {
   expiresAt?: Date;            // null = lifetime access
   lastAccessedAt?: Date;
   paymentId?: string;          // Reference to payment system
-  price: number;               // Price paid at enrollment (historical)
+  price: number;               // Price paid at enrollment (historical finalAmount)
+  orderId?: Types.ObjectId | null;
+  originalPrice?: number | null;
+  discountAmount?: number | null;
+  couponCode?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -56,6 +60,10 @@ const EnrollmentSchema = new Schema<IEnrollment>(
     lastAccessedAt: { type: Date, default: null },
     paymentId: { type: String, default: null },
     price: { type: Number, required: true, min: 0 },
+    orderId: { type: Schema.Types.ObjectId, ref: 'Order', default: null },
+    originalPrice: { type: Number, default: null, min: 0 },
+    discountAmount: { type: Number, default: null, min: 0 },
+    couponCode: { type: String, uppercase: true, trim: true, default: null },
   },
   { timestamps: true },
 );

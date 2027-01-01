@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminService, type AdminOrderItem } from '@/services/admin.service';
 import { parseErrorMessage } from '@/services/api';
+import { useHighlightTarget } from '@/hooks/useHighlightTarget';
 import { toast } from '@/store/toast.store';
 import { exportToCsv } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
@@ -42,6 +44,8 @@ const STATUS_BADGES: Record<string, { label: string; className: string }> = {
 
 export function AdminOrders() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const targetOrderId = searchParams.get('orderId');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -64,7 +68,7 @@ export function AdminOrders() {
   }, [searchInput]);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['admin-orders', debouncedQ, statusFilter, paymentMethod, fromDate, toDate, page],
+    queryKey: ['admin-orders', debouncedQ, statusFilter, paymentMethod, fromDate, toDate, page, targetOrderId],
     queryFn: () =>
       adminService.getOrders({
         q: debouncedQ || undefined,
@@ -74,8 +78,11 @@ export function AdminOrders() {
         to: toDate || undefined,
         page,
         limit: 20,
+        focusId: page === 1 && targetOrderId ? targetOrderId : undefined,
       }),
   });
+
+  const { highlightedId } = useHighlightTarget(targetOrderId, !isLoading && Boolean(data));
 
   const orders: AdminOrderItem[] = (data as any)?.data?.orders || [];
   const summary = (data as any)?.data?.summary || { totalOrders: 0, totalAmount: 0 };
@@ -134,23 +141,40 @@ export function AdminOrders() {
       'Mã giao dịch',
       'Email học viên',
       'Khóa học',
-      'Số tiền (VND)',
+      'Mã giảm giá',
+      'Tiền giảm (VND)',
+      'Số tiền thực thu (VND)',
       'Phương thức',
       'Trạng thái',
       'Lý do hoàn tiền',
       'Ngày tạo',
     ];
-    const rows = orders.map((o) => [
-      o.orderCode || o._id,
-      o.transactionId || '',
-      o.userId?.email || '',
-      o.courseId?.title || '',
-      o.amount,
-      o.paymentMethod,
-      STATUS_BADGES[o.status]?.label || o.status,
-      o.refundReason || '',
-      new Date(o.createdAt).toLocaleString('vi-VN'),
-    ]);
+    const rows = orders.map((o) => {
+      const courseTitles =
+        Array.isArray(o.items) && o.items.length > 0
+          ? o.items
+              .map((it) => (typeof it.courseId === 'object' ? it.courseId?.title : ''))
+              .filter(Boolean)
+              .join(' | ') || o.courseId?.title || ''
+          : o.courseId?.title || '';
+      const couponCodes = Array.isArray(o.items)
+        ? Array.from(new Set(o.items.map((it) => it.couponCode).filter(Boolean))).join(', ')
+        : '';
+
+      return [
+        o.orderCode || o._id,
+        o.transactionId || '',
+        o.userId?.email || '',
+        courseTitles,
+        couponCodes,
+        o.discountAmount || 0,
+        o.amount,
+        o.paymentMethod,
+        STATUS_BADGES[o.status]?.label || o.status,
+        o.refundReason || '',
+        new Date(o.createdAt).toLocaleString('vi-VN'),
+      ];
+    });
     exportToCsv(`don-hang-lms-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
     toast.success('Đã xuất báo cáo đơn hàng CSV thành công.');
   };
@@ -310,7 +334,13 @@ export function AdminOrders() {
                     : order.userId?.email?.split('@')[0] || 'Học viên';
 
                   return (
-                    <tr key={order._id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={order._id}
+                      data-highlight-id={order._id}
+                      className={`hover:bg-slate-50/70 transition-colors ${
+                        highlightedId === order._id ? 'notification-highlight-target' : ''
+                      }`}
+                    >
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono font-bold text-slate-900">
                           {order.orderCode || order._id.slice(-8).toUpperCase()}
@@ -329,9 +359,44 @@ export function AdminOrders() {
                         <div className="text-[11px] text-slate-400">{order.userId?.email}</div>
                       </td>
                       <td className="py-3 px-4 max-w-xs">
-                        <div className="font-medium text-slate-800 truncate" title={order.courseId?.title}>
-                          {order.courseId?.title || 'Khóa học không xác định'}
-                        </div>
+                        {Array.isArray(order.items) && order.items.length > 1 ? (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="font-medium text-slate-800 truncate"
+                                title={order.items
+                                  .map((it) =>
+                                    typeof it.courseId === 'object' ? it.courseId?.title : ''
+                                  )
+                                  .filter(Boolean)
+                                  .join(' | ')}
+                              >
+                                {order.courseId?.title || 'Đơn giỏ hàng'}
+                              </span>
+                              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
+                                +{order.items.length - 1} khóa
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            className="font-medium text-slate-800 truncate"
+                            title={order.courseId?.title}
+                          >
+                            {order.courseId?.title || 'Khóa học không xác định'}
+                          </div>
+                        )}
+                        {order.discountAmount && order.discountAmount > 0 ? (
+                          <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                            Giảm {Number(order.discountAmount).toLocaleString('vi-VN')}đ
+                            {Array.isArray(order.items) &&
+                            order.items.some((it) => it.couponCode)
+                              ? ` (${Array.from(
+                                  new Set(order.items.map((it) => it.couponCode).filter(Boolean))
+                                ).join(', ')})`
+                              : ''}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-bold text-slate-900">

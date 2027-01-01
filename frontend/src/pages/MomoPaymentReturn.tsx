@@ -63,24 +63,37 @@ export function MomoPaymentReturn() {
     return () => window.clearTimeout(timer);
   }, [isPendingIpnSync, pollCount, refetch]);
 
-  // Khi thanh toán đã được Backend xác nhận thành công, đồng bộ toàn bộ cache ghi danh & đơn hàng
+  // Khi thanh toán đã được Backend xác nhận thành công, đồng bộ toàn bộ cache ghi danh & giỏ hàng
   useEffect(() => {
-    const courseId = data?.data?.course?._id;
-    if (isVerifiedSuccess && courseId) {
-      queryClient.setQueryData(['course-enrollment', courseId], {
+    if (!isVerifiedSuccess || !data?.data) return;
+    const rawItems = data.data.items || data.data.order?.items || [];
+    const cids: string[] = [];
+    for (const it of rawItems) {
+      const cid =
+        typeof it?.courseId === 'object' ? it.courseId?._id : it?.course?._id || it?.courseId;
+      if (cid) cids.push(String(cid));
+    }
+    if (cids.length === 0 && data.data.course?._id) {
+      cids.push(data.data.course._id);
+    }
+    for (const cid of Array.from(new Set(cids))) {
+      queryClient.setQueryData(['course-enrollment', cid], {
         success: true,
         data: { isEnrolled: true },
       });
-      queryClient.invalidateQueries({ queryKey: ['course-enrollment', courseId] });
-      queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
-      queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
-      queryClient.invalidateQueries({ queryKey: ['my-courses'] });
-      queryClient.invalidateQueries({ queryKey: ['my-orders'] });
-      queryClient.invalidateQueries({ queryKey: ['user-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['course-enrollment', cid] });
     }
+    queryClient.invalidateQueries({ queryKey: ['player-enrollment'] });
+    queryClient.invalidateQueries({ queryKey: ['player-syllabus'] });
+    queryClient.invalidateQueries({ queryKey: ['my-courses'] });
+    queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+    queryClient.invalidateQueries({ queryKey: ['cart'] });
+    queryClient.invalidateQueries({ queryKey: ['user-profile'] });
   }, [isVerifiedSuccess, data]);
 
   const course = data?.data?.course;
+  const orderItems = data?.data?.items || data?.data?.order?.items || [];
+  const isMultiCourse = orderItems.length > 1;
   const courseSlug = course?.slug;
   const failureMessage =
     data?.data?.message ||
@@ -122,13 +135,35 @@ export function MomoPaymentReturn() {
               </div>
 
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/60 space-y-2.5 text-xs">
-                {course && (
-                  <div className="flex justify-between items-start pb-2.5 border-b border-slate-200/60">
-                    <span className="text-slate-500">Khóa học:</span>
-                    <span className="font-bold text-slate-900 text-right max-w-[220px] line-clamp-2">
-                      {course.title}
+                {isMultiCourse ? (
+                  <div className="pb-2.5 border-b border-slate-200/60 space-y-1.5">
+                    <span className="text-slate-500 block">
+                      Khóa học ({orderItems.length}):
                     </span>
+                    <ul className="space-y-1">
+                      {orderItems.map((it: any, idx: number) => (
+                        <li key={idx} className="font-bold text-slate-900 flex justify-between gap-2">
+                          <span className="truncate">
+                            • {it.course?.title || (typeof it.courseId === 'object' ? it.courseId?.title : 'Khóa học')}
+                          </span>
+                          {it.couponCode && (
+                            <span className="text-[10px] font-mono text-emerald-700 shrink-0">
+                              ({it.couponCode})
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
+                ) : (
+                  course && (
+                    <div className="flex justify-between items-start pb-2.5 border-b border-slate-200/60">
+                      <span className="text-slate-500">Khóa học:</span>
+                      <span className="font-bold text-slate-900 text-right max-w-[220px] line-clamp-2">
+                        {course.title}
+                      </span>
+                    </div>
+                  )
                 )}
 
                 <div className="flex justify-between items-center">
@@ -161,7 +196,7 @@ export function MomoPaymentReturn() {
               </div>
 
               <div className="space-y-2.5">
-                {courseSlug ? (
+                {!isMultiCourse && courseSlug ? (
                   <Button
                     onClick={() => navigate(`/courses/${courseSlug}/learn`)}
                     className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl h-11 text-xs shadow-xs transition-colors flex items-center justify-center gap-1.5"

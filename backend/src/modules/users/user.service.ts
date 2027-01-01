@@ -316,7 +316,7 @@ export class UserService {
       'Hồ sơ đăng ký Giảng viên mới',
       `Người dùng ${displayName} (${user.email}) vừa gửi hồ sơ xét duyệt Giảng viên.`,
       'system',
-      '/admin/instructor-requests'
+      `/admin/instructor-requests?userId=${user._id.toString()}`
     );
 
     return {

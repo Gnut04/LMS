@@ -82,3 +82,30 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgb(var(--color-text-muted));
 }
+
+/* ─── Notification Deep-Link Highlight (Facebook-style) ──────────────────── */
+[data-highlight-id] {
+  scroll-margin-top: 96px;
+}
+
+@keyframes notificationHighlightPulse {
+  0% {
+    background-color: rgba(59, 130, 246, 0.22);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+  }
+  65% {
+    background-color: rgba(219, 234, 254, 0.85);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.4);
+  }
+  100% {
+    background-color: rgba(239, 246, 255, 0.55);
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+  }
+}
+
+.notification-highlight-target {
+  background-color: rgba(239, 246, 255, 0.85) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.6);
+  animation: notificationHighlightPulse 1.4s ease-out 1;
+  transition: background-color 0.7s ease, box-shadow 0.7s ease;
+}

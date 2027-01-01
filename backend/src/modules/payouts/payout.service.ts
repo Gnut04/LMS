@@ -203,7 +203,7 @@ export class PayoutService {
       'Yêu cầu rút tiền mới',
       `Giảng viên vừa tạo yêu cầu rút ${amount.toLocaleString('vi-VN')} đ về tài khoản ${bankInfo.bankName}.`,
       'payout_requested',
-      '/admin/payouts'
+      `/admin/payouts?payoutId=${payout._id.toString()}`
     );
 
     return payout;
@@ -412,6 +412,7 @@ export class PayoutService {
     }
 
     // Gửi thông báo kết quả chi trả cho Giảng viên
+    const payoutDeepLink = `/instructor/revenue?tab=payouts&payoutId=${payout._id.toString()}`;
     if (status === 'completed') {
       await NotificationService.createNotification({
         userId: payout.instructorId.toString(),
@@ -420,7 +421,7 @@ export class PayoutService {
           adminNote ? ` (Mã GD: ${adminNote})` : ''
         }`,
         type: 'payout_completed',
-        link: '/instructor/revenue',
+        link: payoutDeepLink,
       });
     } else if (status === 'rejected') {
       await NotificationService.createNotification({
@@ -430,7 +431,7 @@ export class PayoutService {
           adminNote ? ` Lý do: ${adminNote}` : ''
         } Số tiền đã được hoàn trả lại số dư khả dụng.`,
         type: 'payout_rejected',
-        link: '/instructor/revenue',
+        link: payoutDeepLink,
       });
     }
 
@@ -442,7 +443,7 @@ export class PayoutService {
    */
   static async getInstructorTransactions(
     instructorId: string,
-    query: { page?: number; limit?: number; courseId?: string }
+    query: { page?: number; limit?: number; courseId?: string; focusId?: string }
   ) {
     const courses = await Course.find({ instructorId })
       .select('_id title slug price')
@@ -505,11 +506,28 @@ export class PayoutService {
       Enrollment.find(filter).select('price').lean(),
     ]);
 
+    let finalEnrollments: any[] = enrollments;
+    const focusId = query.focusId;
+    if (
+      page === 1 &&
+      focusId &&
+      /^[0-9a-fA-F]{24}$/.test(focusId) &&
+      !enrollments.some((e: any) => e._id.toString() === focusId)
+    ) {
+      const focused = await Enrollment.findOne({ _id: focusId, ...filter })
+        .populate('userId', 'email profile.firstName profile.lastName')
+        .populate('courseId', 'title slug')
+        .lean();
+      if (focused) {
+        finalEnrollments = [focused, ...enrollments];
+      }
+    }
+
     const totalGross = allMatchingPrices.reduce((sum, e) => sum + (e.price || 0), 0);
     const { instructorEarned: totalInstructorEarned, platformFee: totalPlatformFee } =
       calculateRevenueSplit(totalGross);
 
-    const transactions = enrollments.map((e: any) => {
+    const transactions = finalEnrollments.map((e: any) => {
       const grossAmount = e.price || 0;
       const { instructorEarned, platformFee } = calculateRevenueSplit(grossAmount);
       const studentFirst = e.userId?.profile?.firstName || '';
@@ -525,6 +543,9 @@ export class PayoutService {
         courseTitle: e.courseId?.title || 'Khóa học',
         courseSlug: e.courseId?.slug || '',
         grossAmount,
+        originalPrice: e.originalPrice ?? grossAmount,
+        discountAmount: e.discountAmount ?? 0,
+        couponCode: e.couponCode || null,
         platformFee,
         instructorEarned,
         status: e.status,

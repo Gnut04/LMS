@@ -9,19 +9,39 @@ import { OrderService } from './order.service';
 
 export class OrderController {
   /**
-   * Khởi tạo thanh toán với bất kỳ phương thức nào ('momo' | 'vnpay' | 'free'...)
+   * Khởi tạo thanh toán với bất kỳ phương thức nào ('momo' | 'vnpay' | 'vietqr' | 'free'...)
+   * Hỗ trợ cả mua đơn lẻ (courseId + couponCode?) lẫn giỏ hàng đa khóa học (items[] / courseIds[])
    */
   static async createPayment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { courseId, paymentMethod = 'momo', redirectUrl } = req.body;
+      const {
+        courseId,
+        couponCode,
+        items,
+        courseIds,
+        couponCodes,
+        paymentMethod = 'momo',
+        redirectUrl,
+      } = req.body || {};
       const userId = req.user!.userId;
 
-      if (!courseId) {
-        res.status(400).json({ error: 'courseId is required' });
+      const hasItems = Array.isArray(items) && items.length > 0;
+      const hasCourseIds = Array.isArray(courseIds) && courseIds.length > 0;
+
+      if (!courseId && !hasItems && !hasCourseIds) {
+        res.status(400).json({ error: 'courseId or items is required' });
         return;
       }
 
-      const result = await OrderService.createPayment(userId, courseId, paymentMethod, redirectUrl);
+      const result = await OrderService.createPayment(userId, {
+        courseId,
+        couponCode,
+        items,
+        courseIds,
+        couponCodes,
+        paymentMethod,
+        redirectUrl,
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
