@@ -12,14 +12,21 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: (...args: any[]) => mockGetSignedUrl(...args),
 }));
 
-import {
+// Đảm bảo unit test chạy độc lập trên CI không có file .env (s3.ts đọc env ở top-level khi import)
+process.env.R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID || 'ci-mock-r2-account-id';
+process.env.R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || 'ci-mock-r2-access-key';
+process.env.R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || 'ci-mock-r2-secret-key';
+process.env.R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || 'lms-assets';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const {
   s3Client,
   uploadBufferToR2,
   getObjectFromR2,
   generateUploadUrl,
   extractFileKeyFromUrl,
   deleteFileFromR2,
-} from '../../src/utils/s3';
+} = require('../../src/utils/s3') as typeof import('../../src/utils/s3');
 
 describe('Unit: S3 / Cloudflare R2 Storage Helpers', () => {
   const createdLocalFolders: string[] = [];
