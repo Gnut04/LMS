@@ -69,7 +69,7 @@ jobs:
             type=raw,value=${{ inputs.deploy_tag }},enable=${{ inputs.deploy_tag != '' }}
 
       - name: Build and push lms-api
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile.api
@@ -90,7 +90,7 @@ jobs:
             type=raw,value=${{ inputs.deploy_tag }},enable=${{ inputs.deploy_tag != '' }}
 
       - name: Build and push lms-web
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile.web
